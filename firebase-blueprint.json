@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "Producer": {
+      "title": "Producer",
+      "description": "Sample artisan workshop or cooperative record for KalasanskritiBazar.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameHi": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "district": { "type": "string", "enum": ["Moradabad", "Firozabad", "Saharanpur", "Kannauj", "Jaipur", "Varanasi", "Lucknow", "Khurja"] },
+        "craft": { "type": "string", "enum": ["brass", "glass", "wood", "perfume", "pottery", "textile"] },
+        "verification": { "type": "string", "enum": ["Not Yet Verified"] },
+        "rating": { "type": "number" },
+        "isSampleData": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["name", "nameHi", "district", "craft", "verification", "rating", "isSampleData", "createdBy"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "GI/ODOP craft product offered by a producer for bulk sourcing.",
+      "type": "object",
+      "properties": {
+        "producerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "nameHi": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["brass", "glass", "wood", "perfume", "pottery", "textile"] },
+        "district": { "type": "string", "enum": ["Moradabad", "Firozabad", "Saharanpur", "Kannauj", "Jaipur", "Varanasi", "Lucknow", "Khurja"] },
+        "priceInr": { "type": "integer" },
+        "leadDays": { "type": "integer" },
+        "available": { "type": "integer" },
+        "capacityUpdatedAt": { "type": "string", "format": "date-time" },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "story": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "storyHi": { "type": "string", "minLength": 10, "maxLength": 1400 },
+        "isSampleData": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["producerId", "name", "nameHi", "category", "district", "priceInr", "leadDays", "available", "capacityUpdatedAt", "imageUrl", "story", "storyHi", "isSampleData", "createdBy"]
+    },
+    "SeedMeta": {
+      "title": "SeedMeta",
+      "description": "One-time sentinel preventing duplicate sample catalog seeding.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "producerCount": { "type": "integer" },
+        "productCount": { "type": "integer" },
+        "seededBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seededAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["version", "producerCount", "productCount", "seededBy", "seededAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and login metadata (owner-only, no secrets).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "provider": { "type": "string", "enum": ["google.com", "password"] },
+        "role": { "type": "string", "enum": ["buyer", "artisan"] },
+        "preferredLang": { "type": "string", "enum": ["en", "hi"] },
+        "district": { "type": "string", "maxLength": 64 },
+        "loginCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "provider", "role", "preferredLang", "loginCount", "createdAt", "lastLoginAt"]
+    },
+    "Requirement": {
+      "title": "Requirement",
+      "description": "Buyer bulk order requirement parsed from Hindi or English.",
+      "type": "object",
+      "properties": {
+        "rawText": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["brass", "glass", "wood", "perfume", "pottery", "textile"] },
+        "quantity": { "type": "integer" },
+        "budgetInr": { "type": "integer" },
+        "neededBy": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "deliveryCity": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rawText", "category", "quantity", "neededBy", "deliveryCity", "ownerId", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Bulk order state machine linking a requirement to supplier allocations.",
+      "type": "object",
+      "properties": {
+        "requirementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["proposed", "accepted", "confirmed", "cancelled"] },
+        "totalInr": { "type": "integer" },
+        "totalQuantity": { "type": "integer" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requirementId", "status", "totalInr", "totalQuantity", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Allocation": {
+      "title": "Allocation",
+      "description": "Producer-level split slice for a bulk order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "producerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quantity": { "type": "integer" },
+        "unitPriceInr": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "released"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "productId", "producerId", "quantity", "unitPriceInr", "status", "ownerId", "createdAt"]
+    },
+    "Batch": {
+      "title": "Batch",
+      "description": "Public traceability batch record linked to a QR code.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[A-Z0-9\\-]+$" },
+        "category": { "type": "string", "enum": ["brass", "glass", "wood", "perfume", "pottery", "textile"] },
+        "district": { "type": "string", "enum": ["Moradabad", "Firozabad", "Saharanpur", "Kannauj", "Jaipur", "Varanasi", "Lucknow", "Khurja"] },
+        "verification": { "type": "string", "enum": ["Not Yet Verified"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "code", "category", "district", "verification", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/producers/{producerId}": {
+      "schema": { "$ref": "#/entities/Producer" },
+      "description": "Sample GI/ODOP producers across 8 districts (zero PII)."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Sample craft catalog items with live available capacity."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/SeedMeta" },
+      "description": "One-time seed sentinel documents (/meta/seed, /meta/seed_v2)."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile and login history."
+    },
+    "/requirements/{requirementId}": {
+      "schema": { "$ref": "#/entities/Requirement" },
+      "description": "Buyer-owned bulk order requirement briefs."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Buyer-owned bulk orders progressing through proposed -> accepted -> confirmed/cancelled."
+    },
+    "/allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/Allocation" },
+      "description": "Split supplier allocations tied to an order."
+    },
+    "/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/Batch" },
+      "description": "Public QR traceability records (one per confirmed order)."
+    }
+  }
+}

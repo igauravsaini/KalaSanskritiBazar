@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme {
+  --color-khadi: #f6f1e7;
+  --color-khadi-card: #faf7f1;
+  --color-khadi-sand: #ece4d6;
+  --color-indigo-craft: #1e2852;
+  --color-indigo-craft-dark: #161e3e;
+  --color-brass: #9a7434;
+  --color-terracotta: #9e4b32;
+  --color-marigold: #e09f24;
+  --color-ink: #1f1b18;
+  --color-ink-muted: #635a50;
+  --color-hairline: #ddd2c0;
+  --color-success: #2a6345;
+  --color-error: #9e2f26;
+  --font-display: "Cormorant Garamond", "Noto Serif Devanagari", Georgia, serif;
+  --font-sans: "Noto Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: #f6f1e7;
+    color: #1f1b18;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: #f6f1e7;
+    color: #1f1b18;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Editorial hairline shimmer for the AI assistant search loading screen */
+@keyframes khadiShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.ai-shimmer-bar {
+  background: linear-gradient(90deg, #ece4d6 0%, #9a7434 50%, #ece4d6 100%);
+  background-size: 200% 100%;
+  animation: khadiShimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-shimmer-bar {
+    animation: none;
+    background: #9a7434;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,316 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitive Helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['brass', 'glass', 'wood', 'perfume', 'pottery', 'textile'];
+    }
+
+    function isValidDistrict(dist) {
+      return dist in ['Moradabad', 'Firozabad', 'Saharanpur', 'Kannauj', 'Jaipur', 'Varanasi', 'Lucknow', 'Khurja'];
+    }
+
+    // ---- Entity Validation Blueprints (no existing()/diff() inside helpers) ----
+    function isValidProducer(data) {
+      return data.keys().hasAll(['name', 'nameHi', 'district', 'craft', 'verification', 'rating', 'isSampleData', 'createdBy'])
+        && data.keys().hasOnly(['name', 'nameHi', 'district', 'craft', 'verification', 'rating', 'isSampleData', 'createdBy'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.nameHi is string && data.nameHi.size() >= 2 && data.nameHi.size() <= 160
+        && isValidDistrict(data.district)
+        && isValidCategory(data.craft)
+        && data.verification == 'Not Yet Verified'
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.isSampleData == true
+        && isValidId(data.createdBy);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['producerId', 'name', 'nameHi', 'category', 'district', 'priceInr', 'leadDays', 'available', 'capacityUpdatedAt', 'imageUrl', 'story', 'storyHi', 'isSampleData', 'createdBy'])
+        && data.keys().hasOnly(['producerId', 'name', 'nameHi', 'category', 'district', 'priceInr', 'leadDays', 'available', 'capacityUpdatedAt', 'imageUrl', 'story', 'storyHi', 'isSampleData', 'createdBy'])
+        && isValidId(data.producerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.nameHi is string && data.nameHi.size() >= 2 && data.nameHi.size() <= 180
+        && isValidCategory(data.category)
+        && isValidDistrict(data.district)
+        && data.priceInr is int && data.priceInr >= 1 && data.priceInr <= 1000000
+        && data.leadDays is int && data.leadDays >= 1 && data.leadDays <= 365
+        && data.available is int && data.available >= 0 && data.available <= 100000
+        && data.capacityUpdatedAt is timestamp
+        && data.imageUrl is string && data.imageUrl.size() <= 300
+        && data.story is string && data.story.size() >= 10 && data.story.size() <= 1000
+        && data.storyHi is string && data.storyHi.size() >= 10 && data.storyHi.size() <= 1400
+        && data.isSampleData == true
+        && isValidId(data.createdBy);
+    }
+
+    function isValidSeedMeta(data) {
+      return data.keys().hasAll(['version', 'producerCount', 'productCount', 'seededBy', 'seededAt'])
+        && data.keys().hasOnly(['version', 'producerCount', 'productCount', 'seededBy', 'seededAt'])
+        && data.version is int && data.version >= 1 && data.version <= 100
+        && data.producerCount is int && data.producerCount >= 1 && data.producerCount <= 50
+        && data.productCount is int && data.productCount >= 1 && data.productCount <= 100
+        && isValidId(data.seededBy)
+        && data.seededAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'provider', 'role', 'preferredLang', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'provider', 'role', 'preferredLang', 'district', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.provider in ['google.com', 'password']
+        && data.role in ['buyer', 'artisan']
+        && data.preferredLang in ['en', 'hi']
+        && (!('district' in data) || data.district == null || (data.district is string && data.district.size() <= 64))
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidRequirement(data) {
+      return data.keys().hasAll(['rawText', 'category', 'quantity', 'neededBy', 'deliveryCity', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['rawText', 'category', 'quantity', 'budgetInr', 'neededBy', 'deliveryCity', 'ownerId', 'createdAt'])
+        && data.rawText is string && data.rawText.size() >= 1 && data.rawText.size() <= 1000
+        && isValidCategory(data.category)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 100000
+        && (!('budgetInr' in data) || data.budgetInr == null || (data.budgetInr is int && data.budgetInr >= 1 && data.budgetInr <= 100000000))
+        && data.neededBy is string && data.neededBy.size() == 10 && data.neededBy.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.deliveryCity is string && data.deliveryCity.size() >= 2 && data.deliveryCity.size() <= 100
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['requirementId', 'status', 'totalInr', 'totalQuantity', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['requirementId', 'status', 'totalInr', 'totalQuantity', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.requirementId)
+        && data.status in ['proposed', 'accepted', 'confirmed', 'cancelled']
+        && data.totalInr is int && data.totalInr >= 0 && data.totalInr <= 1000000000
+        && data.totalQuantity is int && data.totalQuantity >= 1 && data.totalQuantity <= 100000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAllocation(data) {
+      return data.keys().hasAll(['orderId', 'productId', 'producerId', 'quantity', 'unitPriceInr', 'status', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'productId', 'producerId', 'quantity', 'unitPriceInr', 'status', 'ownerId', 'createdAt'])
+        && isValidId(data.orderId)
+        && isValidId(data.productId)
+        && isValidId(data.producerId)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 100000
+        && data.unitPriceInr is int && data.unitPriceInr >= 1 && data.unitPriceInr <= 1000000
+        && data.status in ['pending', 'accepted', 'declined', 'released']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBatch(data) {
+      return data.keys().hasAll(['orderId', 'code', 'category', 'district', 'verification', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'code', 'category', 'district', 'verification', 'ownerId', 'createdAt'])
+        && isValidId(data.orderId)
+        && data.code is string && data.code.size() >= 6 && data.code.size() <= 64 && data.code.matches('^[A-Z0-9\\-]+$')
+        && isValidCategory(data.category)
+        && isValidDistrict(data.district)
+        && data.verification == 'Not Yet Verified'
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Collection Rules ----
+    match /users/{userId} {
+      // Strictly owner-only private PII isolation; never allow listing other accounts
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().loginCount == 1
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastLoginAt == request.time
+        && incoming().loginCount >= existing().loginCount
+        && incoming().loginCount <= existing().loginCount + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'provider', 'role', 'preferredLang', 'district', 'loginCount', 'lastLoginAt']);
+      allow delete: if false;
+
+      match /savedItems/{itemId} {
+        allow get, list: if isSignedIn()
+          && isValidId(userId)
+          && request.auth.uid == userId;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && request.auth.uid == userId
+          && incoming().keys().hasAll(['productId', 'savedAt'])
+          && incoming().keys().hasOnly(['productId', 'savedAt'])
+          && incoming().productId == itemId
+          && incoming().savedAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && request.auth.uid == userId;
+      }
+    }
+
+    match /producers/{producerId} {
+      allow get: if isValidId(producerId);
+      allow list: if resource.data.isSampleData == true;
+      allow create: if isSignedIn()
+        && isValidId(producerId)
+        && isValidProducer(incoming())
+        && incoming().createdBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.isSampleData == true;
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().capacityUpdatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/producers/$(incoming().producerId));
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().producerId == existing().producerId
+        && incoming().createdBy == existing().createdBy
+        && incoming().capacityUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['available', 'capacityUpdatedAt']);
+      allow delete: if false;
+    }
+
+    match /meta/{docId} {
+      allow get: if docId in ['seed', 'seed_v2'];
+      allow create: if isSignedIn()
+        && docId in ['seed', 'seed_v2']
+        && isValidSeedMeta(incoming())
+        && incoming().seededBy == request.auth.uid
+        && incoming().seededAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /requirements/{requirementId} {
+      allow get: if isSignedIn()
+        && isValidId(requirementId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(requirementId)
+        && isValidRequirement(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'proposed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/requirements/$(incoming().requirementId));
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().requirementId == existing().requirementId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (existing().status == 'proposed' && incoming().status in ['accepted', 'cancelled']) ||
+          (existing().status == 'accepted' && incoming().status in ['confirmed', 'cancelled'])
+        );
+      allow delete: if false;
+    }
+
+    match /allocations/{allocationId} {
+      allow get: if isSignedIn()
+        && isValidId(allocationId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(allocationId)
+        && isValidAllocation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && exists(/databases/$(database)/documents/products/$(incoming().productId))
+        && exists(/databases/$(database)/documents/producers/$(incoming().producerId));
+      allow update: if isSignedIn()
+        && isValidId(allocationId)
+        && isValidAllocation(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().orderId == existing().orderId
+        && incoming().productId == existing().productId
+        && incoming().producerId == existing().producerId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && (
+          (existing().status == 'pending' && incoming().status in ['accepted', 'declined', 'released']) ||
+          (existing().status == 'accepted' && incoming().status == 'released')
+        );
+      allow delete: if false;
+    }
+
+    match /batches/{batchId} {
+      allow get: if isValidId(batchId);
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(batchId)
+        && isValidBatch(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'confirmed';
+      allow update, delete: if false;
+    }
+  }
+}
