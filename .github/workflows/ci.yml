@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript check (lint)
+        run: npm run lint
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Run unit tests (vitest)
+        run: |
+          if [ -n "$(find src -name '*.test.ts' -print -quit 2>/dev/null)" ]; then
+            npm test
+          else
+            echo "No test files found; skipping vitest."
+          fi
+
+      - name: Basic secret-pattern scan
+        run: |
+          set -euo pipefail
+          FOUND=0
+
+          # firebase-applet-config.json holds public browser Firebase web config (secured by firestore.rules),
+          # not a private server secret, so it is excluded from the AIza* key scan.
+          if grep -rnIE \
+            --exclude-dir=node_modules \
+            --exclude-dir=dist \
+            --exclude-dir=.git \
+            --exclude-dir=.aistudio \
+            --exclude="bun.lock" \
+            --exclude="package-lock.json" \
+            --exclude="firebase-applet-config.json" \
+            --exclude="ci.yml" \
+            -e "sk-[A-Za-z0-9_-]{20,}" \
+            -e "AIza[A-Za-z0-9_-]{30,}" \
+            -e "ghp_[A-Za-z0-9]{25,}" \
+            -e "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----" \
+            .; then
+            echo "::error::Potential hardcoded secret detected above."
+            FOUND=1
+          fi
+
+          if grep -rnIE \
+            -e "DEEPSEEK_API_KEY" \
+            -e "GEMINI_API_KEY" \
+            -e "NVIDIA_API_KEY" \
+            -e "DEMO_PASSCODE" \
+            src/; then
+            echo "::error::Server-only secret env name referenced inside client src/ directory."
+            FOUND=1
+          fi
+
+          if [ -f .env ]; then
+            echo "::error::Tracked .env file found in repository checkout."
+            FOUND=1
+          fi
+
+          exit "$FOUND"

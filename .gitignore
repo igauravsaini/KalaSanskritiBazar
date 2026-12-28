@@ -1,8 +1,22 @@
+# Dependencies
 node_modules/
+
+# Build & test outputs
 build/
 dist/
 coverage/
+*.tsbuildinfo
+
+# Environment & secrets (keep .env.example committed with empty placeholders only)
+.env
+.env.*
+!.env.example
+
+# Local tool & editor artifacts
 .DS_Store
 *.log
-.env*
-!.env.example
+*.local
+.vscode/
+.idea/
+.firebase/
+.aistudio/

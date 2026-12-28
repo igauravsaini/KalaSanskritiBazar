@@ -99,11 +99,29 @@ export type AssistantClientAction =
   | {
       type: 'show_order_plan';
       plan: OrderProposalPlan;
+    }
+  | {
+      type: 'show_links';
+      links: Array<{
+        url: string;
+        labelEn: string;
+        labelHi: string;
+      }>;
     };
 
+export type AssistantErrorCode =
+  | 'RATE_LIMITED'
+  | 'UNCONFIGURED'
+  | 'TIMEOUT'
+  | 'PROVIDER_ERROR';
+
 export interface AssistantChatResponse {
-  reply: string;
+  reply?: string;
   steps?: AssistantStepBadge[];
   actions?: AssistantClientAction[];
+  provider?: 'deepseek' | 'gemini' | 'local';
   error?: string;
+  errorHi?: string;
+  code?: AssistantErrorCode;
+  retryable?: boolean;
 }

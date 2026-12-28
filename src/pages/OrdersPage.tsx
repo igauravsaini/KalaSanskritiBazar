@@ -451,7 +451,7 @@ export function OrdersPage() {
                         type="button"
                         disabled={busyThis}
                         onClick={() => void handleAcceptOrder(order)}
-                        className="min-h-[44px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                        className="min-h-[48px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
                       >
                         {busyThis ? (
                           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -471,7 +471,7 @@ export function OrdersPage() {
                         type="button"
                         disabled={busyThis}
                         onClick={() => void handleConfirmOrder(order)}
-                        className="min-h-[44px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                        className="min-h-[48px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
                       >
                         {busyThis ? (
                           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -489,7 +489,7 @@ export function OrdersPage() {
                     <button
                       type="button"
                       onClick={() => handleQuickReorder(order)}
-                      className="min-h-[44px] px-4 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#ECE4D6] text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[48px] px-4 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#ECE4D6] text-sm font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4" aria-hidden="true" />
                       <span>{lang === 'hi' ? 'फिर से ऑर्डर करें' : 'Quick Reorder'}</span>

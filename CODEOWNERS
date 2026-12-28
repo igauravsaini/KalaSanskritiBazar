@@ -1,0 +1,40 @@
+# KalasanskritiBazar Ownership Map
+# Replace @dev-a-frontend and @dev-b-backend with real GitHub usernames before enabling required reviews.
+
+# Default fallback (both developers review unexpected root changes)
+*                               @dev-a-frontend @dev-b-backend
+
+# Dev A — Frontend / UX (components, pages, assets, styles, 360px layout, EN/हिं copy)
+/src/components/                @dev-a-frontend
+/src/pages/                     @dev-a-frontend
+/src/assets/                    @dev-a-frontend
+/src/index.css                  @dev-a-frontend
+/index.html                     @dev-a-frontend
+/public/                        @dev-a-frontend
+/src/context/LanguageContext.tsx @dev-a-frontend
+/src/lib/i18n.ts                @dev-a-frontend
+/src/lib/format.ts              @dev-a-frontend
+
+# Dev B — Backend / AI / Data (Express server, API routes, orderMatcher, Firestore rules & transactions)
+/server.ts                      @dev-b-backend
+/src/lib/orderMatcher.ts        @dev-b-backend
+/src/lib/orderService.ts        @dev-b-backend
+/src/lib/catalogService.ts      @dev-b-backend
+/src/lib/batchService.ts        @dev-b-backend
+/src/lib/userService.ts         @dev-b-backend
+/src/lib/firebase.ts            @dev-b-backend
+/src/lib/__tests__/             @dev-b-backend
+/src/data/                      @dev-b-backend
+/firestore.rules                @dev-b-backend
+/firebase-blueprint.json        @dev-b-backend
+/firebase-applet-config.json    @dev-b-backend
+
+# Shared Contracts & Release Infrastructure (ALWAYS require BOTH Dev A & Dev B review)
+/src/types/                     @dev-a-frontend @dev-b-backend
+/package.json                   @dev-a-frontend @dev-b-backend
+/tsconfig.json                  @dev-a-frontend @dev-b-backend
+/vite.config.ts                 @dev-a-frontend @dev-b-backend
+/vitest.config.ts               @dev-a-frontend @dev-b-backend
+/.github/                       @dev-a-frontend @dev-b-backend
+/.env.example                   @dev-a-frontend @dev-b-backend
+/security_spec.md               @dev-a-frontend @dev-b-backend

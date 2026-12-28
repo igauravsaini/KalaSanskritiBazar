@@ -137,13 +137,13 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
     : t.navSignIn;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F1E7] text-[#1F1B18]">
+    <div className="min-h-screen flex flex-col bg-[#F6F1E7] text-[#1F1B18] overflow-x-clip">
       {/* Refined Deep Indigo Sticky Header */}
       <header className="sticky top-0 z-40 bg-[#1E2852] text-[#FAF7F1] border-b border-[#161E3E]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 sm:h-[70px] flex items-center justify-between gap-3 sm:gap-6">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-[70px] flex items-center justify-between gap-2 sm:gap-6">
           <Link
             to="/"
-            className="font-display text-xl sm:text-[26px] font-semibold tracking-wide whitespace-nowrap shrink-0 text-[#FAF7F1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E09F24]"
+            className="font-display text-[17px] sm:text-[26px] font-semibold tracking-wide min-w-0 truncate text-[#FAF7F1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E09F24]"
           >
             {t.brandName}
           </Link>
@@ -255,24 +255,24 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
           </nav>
 
           {/* Right controls: Account + Language */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <Link
               to="/login"
-              className={`min-h-[40px] px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-sm text-xs tracking-wide font-medium whitespace-nowrap shrink-0 transition-colors border ${
+              className={`min-h-[44px] sm:min-h-[42px] px-2 sm:px-3 inline-flex items-center justify-center gap-1 rounded-sm text-xs tracking-wide font-medium whitespace-nowrap shrink-0 transition-colors border ${
                 isAccount
                   ? 'bg-[#FAF7F1] text-[#1E2852] border-[#FAF7F1]'
                   : 'text-[#FAF7F1] border-[#FAF7F1]/25 hover:border-[#FAF7F1]/60 hover:bg-[#161E3E]'
               }`}
             >
               <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="max-w-[84px] truncate">{accountLabel}</span>
+              <span className="max-w-[68px] sm:max-w-[84px] truncate">{accountLabel}</span>
             </Link>
 
             <button
               type="button"
               onClick={toggleLang}
               aria-label={t.langSwitchAria}
-              className="min-h-[40px] px-2.5 sm:px-3 inline-flex items-center justify-center gap-1 rounded-sm border border-[#FAF7F1]/25 hover:border-[#FAF7F1]/60 hover:bg-[#161E3E] text-[#FAF7F1] text-xs tracking-wide font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="min-h-[44px] sm:min-h-[42px] px-2 sm:px-3 inline-flex items-center justify-center gap-1 rounded-sm border border-[#FAF7F1]/25 hover:border-[#FAF7F1]/60 hover:bg-[#161E3E] text-[#FAF7F1] text-xs tracking-wide font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Languages className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{t.langSwitchLabel}</span>

@@ -427,7 +427,7 @@ export function ProducerPage() {
           </div>
 
           {/* Price, Lead Days, Capacity */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label htmlFor="prod-price" className="block text-xs sm:text-sm font-semibold text-[#1F1B18] mb-1.5">
                 {lang === 'hi' ? 'कीमत ₹' : 'Price ₹'}

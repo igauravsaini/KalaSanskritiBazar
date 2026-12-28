@@ -50,8 +50,15 @@ export function ImageSearchModal({ open, onClose }: ImageSearchModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImageSearchResponse | null>(null);
   const [filterKey, setFilterKey] = useState<VisualFilterKey>('all');
+  const abortRef = useRef<AbortController | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -81,6 +88,11 @@ export function ImageSearchModal({ open, onClose }: ImageSearchModalProps) {
   if (!open) return null;
 
   const runSearch = async (payload: CompressedImagePayload, optionalNote: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+
     setBusy(true);
     setError(null);
     setResult(null);
@@ -89,6 +101,7 @@ export function ImageSearchModal({ open, onClose }: ImageSearchModalProps) {
       const response = await fetch('/api/search-by-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           imageBase64: payload.base64Data,
           mimeType: payload.mimeType,
@@ -107,13 +120,19 @@ export function ImageSearchModal({ open, onClose }: ImageSearchModalProps) {
         return;
       }
       setResult(data as ImageSearchResponse);
-    } catch {
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       setError(
-        lang === 'hi'
-          ? 'नेटवर्क समस्या आई। कृपया फिर से प्रयास करें।'
-          : 'Network error while searching. Please try again.',
+        isAbort
+          ? lang === 'hi'
+            ? 'खोज में अधिक समय लग गया। कृपया दोबारा प्रयास करें या Google पर खोजें।'
+            : 'Image search took too long. Please retry or use Search on Google below.'
+          : lang === 'hi'
+            ? 'नेटवर्क समस्या आई। कृपया फिर से प्रयास करें।'
+            : 'Network error while searching. Please try again.',
       );
     } finally {
+      window.clearTimeout(timeoutId);
       setBusy(false);
     }
   };

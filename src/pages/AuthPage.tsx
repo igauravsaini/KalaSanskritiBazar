@@ -176,10 +176,16 @@ export function AuthPage() {
 
   if (!authReady || profileLoading) {
     return (
-      <div className="max-w-lg mx-auto px-4 sm:px-6 pt-10">
-        <div className="bg-[#FAF7F1] border border-[#DDD2C0] rounded-sm p-8 text-center">
-          <Loader2 className="w-6 h-6 animate-spin text-[#1E2852] mx-auto" aria-hidden="true" />
-          <p className="mt-3 text-base text-[#635A50]">{t.authBusy}</p>
+      <div className="max-w-md mx-auto px-4 sm:px-6 pt-8 sm:pt-12" aria-busy="true">
+        <div className="bg-[#FAF7F1] border border-[#DDD2C0] p-6 sm:p-8 space-y-5 animate-pulse">
+          <div className="space-y-2">
+            <div className="h-8 w-2/3 bg-[#ECE4D6]" />
+            <div className="h-4 w-full bg-[#ECE4D6]" />
+          </div>
+          <div className="h-12 w-full bg-[#ECE4D6]" />
+          <div className="h-12 w-full bg-[#ECE4D6]" />
+          <div className="h-12 w-full bg-[#ECE4D6]" />
+          <div className="h-[52px] w-full bg-[#ECE4D6]" />
         </div>
       </div>
     );

@@ -9,6 +9,7 @@ import {
   Mic,
   MicOff,
   Package,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
@@ -40,6 +41,8 @@ interface ChatMessage {
   steps?: AssistantStepBadge[];
   actions?: AssistantClientAction[];
   isError?: boolean;
+  retryText?: string;
+  retryable?: boolean;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -178,29 +181,38 @@ export function SahayakChat() {
   );
 
   const sendQuestion = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, options?: { isRetry?: boolean; replaceErrorId?: string }) => {
       const text = rawText.trim();
       if (!text || sending) return;
 
-      const userMessage: ChatMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        text,
-      };
+      const isRetry = Boolean(options?.isRetry);
+      const replaceErrorId = options?.replaceErrorId;
 
       const historyPayload = messages
         .filter((m) => !m.isError)
         .slice(-6)
         .map((m) => ({ role: m.role, text: m.text }));
 
-      setMessages((prev) => [...prev, userMessage]);
-      setInput('');
+      if (isRetry && replaceErrorId) {
+        setMessages((prev) => prev.filter((m) => m.id !== replaceErrorId));
+      } else {
+        const userMessage: ChatMessage = {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          text,
+        };
+        setMessages((prev) => [...prev, userMessage]);
+        setInput('');
+      }
       setSending(true);
 
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 16000);
       try {
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             message: text,
             lang,
@@ -211,13 +223,19 @@ export function SahayakChat() {
         const data = (await response.json().catch(() => ({}))) as Partial<AssistantChatResponse>;
 
         if (!response.ok || !data.reply) {
+          const errorText =
+            lang === 'hi'
+              ? data.errorHi || data.error || t.chatError
+              : data.error || t.chatError;
           setMessages((prev) => [
             ...prev,
             {
               id: `e-${Date.now()}`,
               role: 'assistant',
-              text: data.error || t.chatError,
+              text: errorText,
               isError: true,
+              retryText: text,
+              retryable: data.retryable !== false,
             },
           ]);
           return;
@@ -244,17 +262,25 @@ export function SahayakChat() {
             actions,
           },
         ]);
-      } catch {
+      } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
         setMessages((prev) => [
           ...prev,
           {
             id: `e-${Date.now()}`,
             role: 'assistant',
-            text: t.chatError,
+            text: isAbort
+              ? lang === 'hi'
+                ? 'सहायक को जवाब देने में समय लग गया। कृपया दोबारा प्रयास करें।'
+                : 'Sahayak took too long to respond. Please try again.'
+              : t.chatError,
             isError: true,
+            retryText: text,
+            retryable: true,
           },
         ]);
       } finally {
+        window.clearTimeout(timeoutId);
         setSending(false);
       }
     },
@@ -341,16 +367,19 @@ export function SahayakChat() {
         },
       ]);
 
+      const imgController = new AbortController();
+      const imgTimeout = window.setTimeout(() => imgController.abort(), 22000);
       const response = await fetch('/api/search-by-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: imgController.signal,
         body: JSON.stringify({
           imageBase64: compressed.base64Data,
           mimeType: compressed.mimeType,
           lang,
           query: note || undefined,
         }),
-      });
+      }).finally(() => window.clearTimeout(imgTimeout));
 
       const data = (await response.json().catch(() => ({}))) as Partial<ImageSearchResponse>;
       if (!response.ok || !data.identifiedItem) {
@@ -393,12 +422,19 @@ export function SahayakChat() {
         },
       ]);
     } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       setMessages((prev) => [
         ...prev,
         {
           id: `e-img-${Date.now()}`,
           role: 'assistant',
-          text: err instanceof Error ? err.message : t.chatError,
+          text: isAbort
+            ? lang === 'hi'
+              ? 'फ़ोटो खोज में समय लग गया। कृपया दोबारा प्रयास करें।'
+              : 'Image search took too long. Please try again.'
+            : err instanceof Error
+              ? err.message
+              : t.chatError,
           isError: true,
         },
       ]);
@@ -518,13 +554,57 @@ export function SahayakChat() {
                       />
                     )}
                     <div>{msg.text}</div>
+                    {msg.isError && msg.retryable !== false && msg.retryText && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() =>
+                            void sendQuestion(msg.retryText!, {
+                              isRetry: true,
+                              replaceErrorId: msg.id,
+                            })
+                          }
+                          className="min-h-[40px] px-3 rounded-sm border border-[#9E2F26] bg-[#FAF7F1] hover:bg-[#F3E2DF] disabled:opacity-50 text-[#9E2F26] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{lang === 'hi' ? 'पुनः प्रयास करें' : 'Retry'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Rich Interactive Action Cards */}
                 {msg.actions &&
                   msg.actions.map((action, actionIdx) => {
+                    if (action.type === 'show_links') {
+                      if (action.links.length === 0) return null;
+                      return (
+                        <div
+                          key={`${msg.id}-links-${actionIdx}`}
+                          className="bg-[#FAF7F1] border border-[#DDD2C0] p-3 flex flex-wrap gap-2"
+                        >
+                          {action.links.map((link) => (
+                            <button
+                              key={link.url}
+                              type="button"
+                              onClick={() => {
+                                navigate(link.url);
+                                setOpen(false);
+                              }}
+                              className="flex-1 min-w-[140px] min-h-[44px] px-3 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#1E2852] hover:text-[#FAF7F1] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <span>{lang === 'hi' ? link.labelHi : link.labelEn}</span>
+                              <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    }
+
                     if (action.type === 'show_products') {
+                      if (action.products.length === 0) return null;
                       return (
                         <div
                           key={`${msg.id}-act-${actionIdx}`}
@@ -540,6 +620,10 @@ export function SahayakChat() {
                                   <img
                                     src={getCraftPhotoFallback(prod.category, prod.district, prod.imageUrl)}
                                     alt={lang === 'hi' ? prod.nameHi : prod.name}
+                                    width={56}
+                                    height={48}
+                                    loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="w-full h-full object-cover"
                                   />

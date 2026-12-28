@@ -4,7 +4,7 @@ import { ProductCard } from '../components/ProductCard';
 import { useCatalog } from '../context/CatalogContext';
 import { useLanguage } from '../context/LanguageContext';
 import { STUDIO_IMAGES } from '../data/seedData';
-import { DISTRICT_HINDI_MAP, getDistrictCountMap } from '../data/upGiDirectory';
+import { DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import { getDistrictLabel } from '../lib/i18n';
 import { Link } from '../lib/router';
 import type { CraftCategory } from '../types/catalog';
@@ -23,7 +23,7 @@ const TRENDING_FILTERS: Array<'all' | CraftCategory> = [
 
 export function TrendingPage() {
   const { lang, t } = useLanguage();
-  const { products } = useCatalog();
+  const { products, catalogCounts } = useCatalog();
   const [filterCat, setFilterCat] = useState<'all' | CraftCategory>('all');
 
   const trendingItems = useMemo(() => {
@@ -33,11 +33,10 @@ export function TrendingPage() {
   }, [products, filterCat]);
 
   const topDistricts = useMemo(() => {
-    const countMap = getDistrictCountMap();
-    return Array.from(countMap.entries())
+    return Array.from(catalogCounts.byDistrict.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 8);
-  }, []);
+  }, [catalogCounts.byDistrict]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-12">
@@ -89,6 +88,11 @@ export function TrendingPage() {
           <img
             src={STUDIO_IMAGES.varanasiLoom}
             alt={t.trendingVaranasiTitle}
+            width={900}
+            height={675}
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover aspect-[4/3] lg:aspect-auto"
           />
@@ -164,9 +168,9 @@ export function TrendingPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-8 sm:gap-x-7 sm:gap-y-10">
-            {trendingItems.map((product) => (
+            {trendingItems.map((product, idx) => (
               <div key={product.id} className="flex flex-col">
-                <ProductCard product={product} />
+                <ProductCard product={product} priority={idx < 4} />
                 {(lang === 'hi' ? product.trendingTagHi : product.trendingTag) && (
                   <p className="mt-1.5 text-[11px] uppercase tracking-[0.08em] text-[#9A7434] font-medium">
                     {lang === 'hi' ? product.trendingTagHi : product.trendingTag}
