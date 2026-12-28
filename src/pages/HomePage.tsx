@@ -13,6 +13,7 @@ import { HeroCarousel } from '../components/HeroCarousel';
 import { ProductCard } from '../components/ProductCard';
 import { openSahayakWithQuestion } from '../components/SahayakChat';
 import { StatusText } from '../components/StatusText';
+import { useAuth } from '../context/AuthContext';
 import { useCatalog } from '../context/CatalogContext';
 import { useLanguage } from '../context/LanguageContext';
 import { STUDIO_IMAGES } from '../data/seedData';
@@ -48,6 +49,8 @@ const SECONDARY_CLUSTERS = [
 
 export function HomePage() {
   const { lang, t } = useLanguage();
+  const { hasProducerAccess, userBusinesses } = useAuth();
+  const canUploadListings = hasProducerAccess && userBusinesses.length > 0;
   const { products, producers, catalogCounts, loading, error, refresh } = useCatalog();
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [districtQuery, setDistrictQuery] = useState('');
@@ -513,20 +516,41 @@ export function HomePage() {
             </p>
           </div>
           <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-3">
-            <Link
-              to="/producer"
-              className="min-h-[48px] px-6 bg-[#E09F24] hover:bg-[#c98d1d] text-[#1F1B18] text-sm font-semibold inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
-            >
-              <Hammer className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{lang === 'hi' ? 'कारीगर स्टूडियो खोलें' : 'Open Producer Studio'}</span>
-            </Link>
-            <Link
-              to="/producer"
-              className="min-h-[44px] px-5 border border-[#FAF7F1]/35 hover:border-[#FAF7F1] text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
-            >
-              <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{lang === 'hi' ? 'बोलकर उत्पाद जोड़ें' : 'Voice + Photo Listing'}</span>
-            </Link>
+            {canUploadListings ? (
+              <>
+                <Link
+                  to="/producer"
+                  className="min-h-[48px] px-6 bg-[#E09F24] hover:bg-[#c98d1d] text-[#1F1B18] text-sm font-semibold inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
+                >
+                  <Hammer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'hi' ? 'कारीगर स्टूडियो खोलें' : 'Open Producer Studio'}</span>
+                </Link>
+                <Link
+                  to="/seller/dashboard"
+                  className="min-h-[44px] px-5 border border-[#FAF7F1]/35 hover:border-[#FAF7F1] text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
+                >
+                  <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard'}</span>
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link
+                  to="/login/producer"
+                  className="min-h-[48px] px-6 bg-[#E09F24] hover:bg-[#c98d1d] text-[#1F1B18] text-sm font-semibold inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
+                >
+                  <Hammer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'hi' ? 'निर्माता / विक्रेता लॉगिन' : 'Producer Sign In'}</span>
+                </Link>
+                <Link
+                  to="/business/register"
+                  className="min-h-[44px] px-5 border border-[#FAF7F1]/35 hover:border-[#FAF7F1] text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 rounded-sm transition-colors whitespace-nowrap"
+                >
+                  <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल बनाएँ' : 'Register Business Profile'}</span>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </section>

@@ -1,23 +1,38 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  ArrowRight,
+  Building2,
   Camera,
   CheckCircle2,
   ChevronRight,
+  ExternalLink,
   ImagePlus,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Save,
   Sparkles,
+  Upload,
 } from 'lucide-react';
-import { getCraftPhotoFallback } from '../components/CraftMedia';
 import { StatusText } from '../components/StatusText';
+import { useAuth } from '../context/AuthContext';
 import { useCatalog } from '../context/CatalogContext';
 import { useLanguage } from '../context/LanguageContext';
 import { ALL_DISTRICTS, DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import { formatInr, formatNumber } from '../lib/format';
 import { getDistrictLabel } from '../lib/i18n';
 import { compressImageFile } from '../lib/imageUtils';
+import {
+  createLiveProduct,
+  fetchProductsByBusinessForOwner,
+  updateLiveProductCapacity,
+} from '../lib/marketplaceProductService';
+import {
+  dataUrlToUploadBlob,
+  formatWriteErrorMessage,
+  uploadBusinessProductImage,
+} from '../lib/productMediaService';
 import { Link } from '../lib/router';
 import type { CraftCategory, Product } from '../types/catalog';
 
@@ -50,33 +65,42 @@ const CATEGORIES: CraftCategory[] = [
 export function ProducerPage() {
   const { lang, t } = useLanguage();
   const {
-    producers,
-    products,
-    addProducerListing,
-    updateProductCapacity,
-  } = useCatalog();
+    authReady,
+    firebaseUser,
+    profile,
+    userBusinesses,
+    activeBusiness,
+    activeBusinessId,
+    setActiveBusinessId,
+    hasProducerAccess,
+    saveProfile,
+  } = useAuth();
+  const { refresh: refreshCatalog } = useCatalog();
 
-  const [selectedProducerId, setSelectedProducerId] = useState<string>(
-    () => producers[0]?.id ?? 'prod-moradabad-1',
-  );
-  const activeProducerId = producers.some((p) => p.id === selectedProducerId)
-    ? selectedProducerId
-    : producers[0]?.id ?? '';
+  const [ownedProducts, setOwnedProducts] = useState<Product[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(false);
 
   const [title, setTitle] = useState('');
   const [titleHi, setTitleHi] = useState('');
   const [category, setCategory] = useState<CraftCategory>('brass');
   const [district, setDistrict] = useState<string>('Moradabad');
   const [priceInr, setPriceInr] = useState<string>('240');
+  const [moq, setMoq] = useState<string>('1');
   const [leadDays, setLeadDays] = useState<string>('10');
-  const [available, setAvailable] = useState<string>('120');
+  const [readyStock, setReadyStock] = useState<string>('50');
+  const [monthlyCapacity, setMonthlyCapacity] = useState<string>('100');
   const [story, setStory] = useState('');
+  const [publicImageUrl, setPublicImageUrl] = useState('');
+  const [pendingBlob, setPendingBlob] = useState<{ blob: Blob; mimeType: 'image/jpeg' | 'image/png' } | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string>('');
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [savingListing, setSavingListing] = useState(false);
   const [listeningField, setListeningField] = useState<'title' | 'story' | null>(null);
-  const [createdProduct, setCreatedProduct] = useState<Product | null>(null);
-  const [capacityDrafts, setCapacityDrafts] = useState<Record<string, string>>({});
-  const [capacityStatus, setCapacityStatus] = useState<Record<string, string>>({});
+  const [createdProduct, setCreatedProduct] = useState<{ id: string; name: string; status: 'draft' | 'pending'; businessId: string } | null>(null);
+  const [capacityDrafts, setCapacityDrafts] = useState<Record<string, { ready: string; monthly: string }>>({});
+  const [capacityStatus, setCapacityStatus] = useState<Record<string, { tone: 'success' | 'error'; text: string }>>({});
   const [busyProductId, setBusyProductId] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecLike | null>(null);
@@ -86,6 +110,35 @@ export function ProducerPage() {
   const speechSupported =
     typeof window !== 'undefined' &&
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  useEffect(() => {
+    if (activeBusiness?.district) {
+      setDistrict(activeBusiness.district);
+    }
+    if (activeBusiness?.categories?.[0]) {
+      setCategory(activeBusiness.categories[0]);
+    }
+  }, [activeBusiness?.businessId, activeBusiness?.district, activeBusiness?.categories]);
+
+  const loadOwnedProducts = useCallback(async () => {
+    if (!firebaseUser || !activeBusiness) {
+      setOwnedProducts([]);
+      return;
+    }
+    setLoadingProducts(true);
+    try {
+      const list = await fetchProductsByBusinessForOwner(activeBusiness.businessId, activeBusiness.ownerUid);
+      setOwnedProducts(list);
+    } finally {
+      setLoadingProducts(false);
+    }
+  }, [firebaseUser, activeBusiness]);
+
+  useEffect(() => {
+    if (authReady && firebaseUser && activeBusiness) {
+      void loadOwnedProducts();
+    }
+  }, [authReady, firebaseUser, activeBusiness, loadOwnedProducts]);
 
   const startVoiceInput = (field: 'title' | 'story') => {
     const Ctor =
@@ -136,69 +189,284 @@ export function ProducerPage() {
     setPhotoError(null);
     try {
       const compressed = await compressImageFile(file);
+      const prepared = await dataUrlToUploadBlob(compressed.previewDataUrl);
       setPhotoPreview(compressed.previewDataUrl);
+      setPendingBlob(prepared);
     } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : 'Could not load image.');
+      setPhotoError(formatWriteErrorMessage(err, lang));
     }
   };
 
-  const handleCreateListing = (event: FormEvent) => {
-    event.preventDefault();
-    const cleanTitle = (title.trim() || titleHi.trim()).slice(0, 120);
-    if (cleanTitle.length < 2) return;
-    const cleanTitleHi = (titleHi.trim() || cleanTitle).slice(0, 160);
-    const cleanStory =
-      story.trim().length >= 10
-        ? story.trim()
-        : `Handcrafted ${cleanTitle} from our ${district} workshop, listed with current available stock.`;
-
-    const newProduct: Product = {
-      id: `custom-${Date.now().toString(36)}`,
-      producerId: activeProducerId || producers[0]?.id || 'prod-moradabad-1',
-      name: cleanTitle,
-      nameHi: cleanTitleHi,
-      category,
-      district,
-      priceInr: Math.max(1, Math.round(Number(priceInr) || 100)),
-      leadDays: Math.max(1, Math.min(365, Math.round(Number(leadDays) || 10))),
-      available: Math.max(0, Math.min(100_000, Math.round(Number(available) || 50))),
-      capacityUpdatedAt: new Date().toISOString(),
-      imageUrl: photoPreview || getCraftPhotoFallback(category, district, ''),
-      story: cleanStory,
-      storyHi: cleanStory,
-      isSampleData: true,
-      createdBy: activeProducerId || 'producer-studio',
-    };
-
-    addProducerListing(newProduct);
-    setCreatedProduct(newProduct);
-    setTitle('');
-    setTitleHi('');
-    setStory('');
-    setPhotoPreview('');
+  const handleEnableProducer = async () => {
+    if (!firebaseUser) return;
+    setRoleBusy(true);
+    setFormError(null);
+    try {
+      const currentCaps = profile?.capabilities ?? ['consumer'];
+      const nextCaps = currentCaps.includes('artisan') ? currentCaps : [...currentCaps, 'artisan' as const];
+      await saveProfile({
+        displayName: profile?.displayName || firebaseUser.displayName || 'Craft Producer',
+        role: 'artisan',
+        capabilities: nextCaps,
+        preferredLang: lang,
+        phone: profile?.phone,
+        district: profile?.district,
+      });
+    } catch (err) {
+      setFormError(formatWriteErrorMessage(err, lang));
+    } finally {
+      setRoleBusy(false);
+    }
   };
 
-  const workshopProducts = products.filter((p) => p.producerId === activeProducerId).slice(0, 12);
+  const handleCreateListing = async (event: FormEvent, listingStatus: 'draft' | 'pending') => {
+    event.preventDefault();
+    if (!firebaseUser || !activeBusiness) return;
+    const cleanTitle = (title.trim() || titleHi.trim()).slice(0, 140);
+    if (cleanTitle.length < 2) {
+      setFormError(lang === 'hi' ? 'कृपया उत्पाद का नाम दर्ज करें।' : 'Please enter a product name.');
+      return;
+    }
+
+    setSavingListing(true);
+    setFormError(null);
+    setPhotoError(null);
+    setCreatedProduct(null);
+
+    let resolvedImageUrl = publicImageUrl.trim().startsWith('https://')
+      ? publicImageUrl.trim().slice(0, 300)
+      : '';
+
+    if (pendingBlob) {
+      try {
+        resolvedImageUrl = await uploadBusinessProductImage({
+          businessId: activeBusiness.businessId,
+          file: pendingBlob.blob,
+          mimeType: pendingBlob.mimeType,
+          lang,
+        });
+      } catch (uploadErr) {
+        setPhotoError(formatWriteErrorMessage(uploadErr, lang));
+        setSavingListing(false);
+        return;
+      }
+    }
+
+    try {
+      const cleanTitleHi = (titleHi.trim() || cleanTitle).slice(0, 180);
+      const cleanStory =
+        story.trim().length >= 10
+          ? story.trim()
+          : `Handcrafted ${cleanTitle} from ${activeBusiness.displayName}, ${district}, Uttar Pradesh.`;
+
+      const productId = await createLiveProduct({
+        ownerUid: firebaseUser.uid,
+        businessId: activeBusiness.businessId,
+        supplierRole: activeBusiness.supplierRole,
+        name: cleanTitle,
+        nameHi: cleanTitleHi,
+        category,
+        productTypes: ['regional'],
+        district,
+        state: activeBusiness.state || 'Uttar Pradesh',
+        priceInr: Math.max(1, Math.round(Number(priceInr) || 100)),
+        minimumOrderQuantity: Math.max(1, Math.round(Number(moq) || 1)),
+        readyStock: Math.max(0, Math.min(100_000, Math.round(Number(readyStock) || 0))),
+        monthlyProductionCapacity: Math.max(0, Math.min(100_000, Math.round(Number(monthlyCapacity) || 0))),
+        leadDays: Math.max(1, Math.min(365, Math.round(Number(leadDays) || 10))),
+        imageUrl: resolvedImageUrl,
+        story: cleanStory,
+        storyHi: cleanStory,
+        listingStatus,
+      });
+
+      setCreatedProduct({
+        id: productId,
+        name: lang === 'hi' ? cleanTitleHi : cleanTitle,
+        status: listingStatus,
+        businessId: activeBusiness.businessId,
+      });
+      setTitle('');
+      setTitleHi('');
+      setStory('');
+      setPublicImageUrl('');
+      setPhotoPreview('');
+      setPendingBlob(null);
+      await loadOwnedProducts();
+      await refreshCatalog();
+    } catch (err) {
+      setFormError(formatWriteErrorMessage(err, lang));
+    } finally {
+      setSavingListing(false);
+    }
+  };
 
   const handleCapacitySave = async (prod: Product) => {
-    const raw = capacityDrafts[prod.id];
-    const nextQty = Number(raw);
-    if (!Number.isFinite(nextQty) || nextQty < 0) return;
+    const draft = capacityDrafts[prod.id];
+    const nextReady = Number(draft?.ready ?? prod.readyStock ?? prod.available);
+    const nextMonthly = Number(draft?.monthly ?? prod.monthlyProductionCapacity ?? 0);
+    if (!Number.isFinite(nextReady) || nextReady < 0 || !Number.isFinite(nextMonthly) || nextMonthly < 0) return;
     setBusyProductId(prod.id);
-    const savedWhere = await updateProductCapacity(prod.id, nextQty);
-    setBusyProductId(null);
-    setCapacityStatus((prev) => ({
-      ...prev,
-      [prod.id]:
-        savedWhere === 'firestore'
-          ? lang === 'hi'
-            ? 'Firestore में अपडेट हुआ'
-            : 'Updated in Firestore'
-          : lang === 'hi'
-            ? 'यहाँ अपडेट हुआ'
-            : 'Updated locally',
-    }));
+    setCapacityStatus((prev) => {
+      const copy = { ...prev };
+      delete copy[prod.id];
+      return copy;
+    });
+    try {
+      const atp = await updateLiveProductCapacity(prod.id, {
+        readyStock: nextReady,
+        monthlyProductionCapacity: nextMonthly,
+        leadDays: prod.leadDays,
+      });
+      setCapacityStatus((prev) => ({
+        ...prev,
+        [prod.id]: {
+          tone: 'success',
+          text: lang === 'hi' ? `अपडेट हुआ (ATP: ${atp})` : `Saved (ATP: ${atp})`,
+        },
+      }));
+      await loadOwnedProducts();
+    } catch (err) {
+      setCapacityStatus((prev) => ({
+        ...prev,
+        [prod.id]: {
+          tone: 'error',
+          text: formatWriteErrorMessage(err, lang),
+        },
+      }));
+    } finally {
+      setBusyProductId(null);
+    }
   };
+
+  if (!authReady) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 animate-pulse" aria-busy="true">
+        <div className="h-10 w-64 bg-[#ECE4D6] mb-4" />
+        <div className="h-48 bg-[#FAF7F1] border border-[#DDD2C0]" />
+      </div>
+    );
+  }
+
+  // Strict Gate 1: Unauthenticated visitors cannot see upload forms
+  if (!firebaseUser) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 pt-10">
+        <div className="bg-[#FAF7F1] border border-[#DDD2C0] p-6 sm:p-8 space-y-4">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#9E4B32]">
+            <Lock className="w-4 h-4" aria-hidden="true" />
+            <span>{lang === 'hi' ? 'केवल निर्माता प्रवेश' : 'Producer Access Only'}</span>
+          </div>
+          <h1 className="font-display text-3xl font-semibold text-[#1F1B18]">
+            {lang === 'hi' ? 'उत्पाद अपलोड स्टूडियो' : 'Producer Upload Studio'}
+          </h1>
+          <p className="text-sm text-[#635A50] leading-relaxed">
+            {lang === 'hi'
+              ? 'यह फ़ॉर्म केवल पंजीकृत व्यवसाय स्वामियों और उत्पादकों के लिए है। कृपया पहले निर्माता खाते से साइन इन करें।'
+              : 'Product uploading is strictly limited to signed-in producers with an owned UP business profile. Sign in with your producer account to continue.'}
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            <Link
+              to="/login/producer"
+              className="min-h-[48px] px-6 bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-semibold inline-flex items-center gap-2 rounded-sm"
+            >
+              <span>{lang === 'hi' ? 'निर्माता लॉगिन' : 'Producer Login'}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </Link>
+            <Link
+              to="/products"
+              className="min-h-[48px] px-5 border border-[#DDD2C0] hover:border-[#1E2852] text-[#1F1B18] text-sm font-medium inline-flex items-center rounded-sm"
+            >
+              {lang === 'hi' ? 'UP शिल्प देखें' : 'Browse UP Crafts'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Strict Gate 2: Signed-in buyer without producer capability
+  if (!hasProducerAccess) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 pt-10">
+        <div className="bg-[#FAF7F1] border border-[#9A7434] p-6 sm:p-8 space-y-4">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#9A7434]">
+            <Lock className="w-4 h-4" aria-hidden="true" />
+            <span>{lang === 'hi' ? 'केवल खरीदार खाता' : 'Buyer Account · Upload Restricted'}</span>
+          </div>
+          <h1 className="font-display text-3xl font-semibold text-[#1F1B18]">
+            {lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल आवश्यक है' : 'Producer Capability Required'}
+          </h1>
+          <p className="text-sm text-[#635A50] leading-relaxed">
+            {lang === 'hi'
+              ? 'आपका खाता अभी केवल खरीदार मोड में है। उत्पाद जोड़ने के लिए उत्पादक मोड सक्षम करें और अपना व्यवसाय प्रोफ़ाइल पंजीकृत करें।'
+              : 'Your account is set up for buying only. To upload crafts, enable producer capability and register your business profile.'}
+          </p>
+          {formError && <StatusText tone="error" label={formError} />}
+          <div className="flex flex-wrap gap-3 pt-1">
+            <button
+              type="button"
+              disabled={roleBusy}
+              onClick={() => void handleEnableProducer()}
+              className="min-h-[48px] px-6 bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-semibold inline-flex items-center gap-2 rounded-sm cursor-pointer disabled:opacity-60"
+            >
+              {roleBusy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+              <span>{lang === 'hi' ? 'उत्पादक मोड सक्षम करें' : 'Enable Producer Mode'}</span>
+            </button>
+            <Link
+              to="/business/register"
+              className="min-h-[48px] px-5 border border-[#9E4B32] text-[#9E4B32] text-sm font-semibold inline-flex items-center rounded-sm"
+            >
+              {lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल बनाएँ' : 'Register Business Profile'}
+            </Link>
+            <Link
+              to="/buyer/dashboard"
+              className="min-h-[48px] px-5 border border-[#DDD2C0] text-[#1F1B18] text-sm font-medium inline-flex items-center rounded-sm"
+            >
+              {lang === 'hi' ? 'खरीदार डैशबोर्ड' : 'Buyer Dashboard'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Strict Gate 3: Producer capability enabled, but zero owned business profiles
+  if (!activeBusiness) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 pt-10">
+        <div className="bg-[#FAF7F1] border border-[#DDD2C0] p-6 sm:p-8 space-y-4">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#9E4B32]">
+            <Building2 className="w-4 h-4" aria-hidden="true" />
+            <span>{lang === 'hi' ? 'व्यवसाय पंजीकरण आवश्यक' : 'Business Profile Required'}</span>
+          </div>
+          <h1 className="font-display text-3xl font-semibold text-[#1F1B18]">
+            {lang === 'hi' ? 'पहले व्यवसाय प्रोफ़ाइल बनाएँ' : 'Register a Business Profile First'}
+          </h1>
+          <p className="text-sm text-[#635A50] leading-relaxed">
+            {lang === 'hi'
+              ? 'हर उत्पाद आपके अपने व्यवसाय प्रोफ़ाइल (businessId) और स्वामी खाते से जुड़ता है। उत्पाद अपलोड शुरू करने से पहले पंजीकरण पूरा करें।'
+              : 'Every uploaded product is strictly linked to an owned business profile (businessId and ownerUid). Complete business registration before uploading crafts.'}
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            <Link
+              to="/business/register"
+              className="min-h-[48px] px-6 bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-semibold inline-flex items-center gap-2 rounded-sm"
+            >
+              <span>{lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल बनाएँ' : 'Register Business Profile'}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </Link>
+            <Link
+              to="/login"
+              className="min-h-[48px] px-5 border border-[#DDD2C0] text-[#1F1B18] text-sm font-medium inline-flex items-center rounded-sm"
+            >
+              {lang === 'hi' ? 'मेरा प्रोफ़ाइल' : 'My Profile'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-8">
@@ -207,42 +475,53 @@ export function ProducerPage() {
           {t.breadcrumbHome}
         </Link>
         <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <Link to="/seller/dashboard" className="hover:text-[#1E2852] transition-colors">
+          {lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard'}
+        </Link>
+        <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span className="text-[#1F1B18] font-medium">{t.navProducer}</span>
       </nav>
 
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-[#DDD2C0] pb-4">
         <div>
           <p className="text-[11px] uppercase tracking-[0.14em] font-semibold text-[#9E4B32] mb-1">
-            {lang === 'hi' ? 'कारीगर कार्यशाला स्टूडियो' : 'Artisan Workshop Studio'}
+            {lang === 'hi' ? 'स्वामी कार्यशाला स्टूडियो' : 'Verified Owner Workshop Studio'}
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1F1B18]">
             {lang === 'hi'
               ? 'बोलकर और फ़ोटो से उत्पाद जोड़ें'
-              : 'Voice & Photo Craft Listing'}
+              : 'Voice & Photo Craft Upload'}
           </h1>
           <p className="mt-1 text-[15px] text-[#635A50] max-w-2xl">
             {lang === 'hi'
-              ? 'कम टाइपिंग के लिए हिंदी या अंग्रेज़ी में बोलकर नाम और विवरण भरें, फ़ोटो जोड़ें और उपलब्ध मात्रा अपडेट करें।'
-              : 'Speak product details in Hindi or English, snap a workshop photo, and keep your ready stock up to date.'}
+              ? `उत्पाद सीधे आपके व्यवसाय "${activeBusiness.displayName}" में Firestore ड्राफ्ट या समीक्षा-हेतु सूची के रूप में सहेजे जाएँगे।`
+              : `Saved listings bind directly to "${activeBusiness.displayName}" in Firestore as draft or pending review (never self-approved to active).`}
           </p>
         </div>
 
-        <div className="w-full sm:w-72">
-          <label htmlFor="producer-picker" className="block text-xs uppercase tracking-[0.08em] text-[#635A50] mb-1">
-            {lang === 'hi' ? 'कार्यशाला चुनें' : 'Active workshop'}
+        <div className="w-full sm:w-80 space-y-1">
+          <label htmlFor="producer-business-picker" className="block text-xs uppercase tracking-[0.08em] text-[#635A50]">
+            {lang === 'hi' ? 'सक्रिय व्यवसाय प्रोफ़ाइल' : 'Active business profile'}
           </label>
           <select
-            id="producer-picker"
-            value={activeProducerId}
-            onChange={(e) => setSelectedProducerId(e.target.value)}
+            id="producer-business-picker"
+            value={activeBusinessId ?? activeBusiness.businessId}
+            onChange={(e) => setActiveBusinessId(e.target.value)}
             className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-sm text-[#1F1B18] focus:outline-2 focus:outline-[#1E2852]"
           >
-            {producers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {lang === 'hi' ? p.nameHi : p.name} ({getDistrictLabel(p.district, lang, DISTRICT_HINDI_MAP)})
+            {userBusinesses.map((biz) => (
+              <option key={biz.businessId} value={biz.businessId}>
+                {biz.displayName} ({getDistrictLabel(biz.district, lang, DISTRICT_HINDI_MAP)})
               </option>
             ))}
           </select>
+          <Link
+            to={`/business/${activeBusiness.businessId}`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#1E2852] hover:underline"
+          >
+            <span>{lang === 'hi' ? 'स्टोरफ्रंट देखें' : 'View storefront'}</span>
+            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+          </Link>
         </div>
       </div>
 
@@ -252,36 +531,45 @@ export function ProducerPage() {
             <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>
               {lang === 'hi'
-                ? `"${createdProduct.nameHi}" सूची में जुड़ गया है।`
-                : `"${createdProduct.name}" is now live in the catalog.`}
+                ? `"${createdProduct.name}" ${createdProduct.status === 'pending' ? 'समीक्षा के लिए' : 'ड्राफ्ट के रूप में'} सहेज दिया गया।`
+                : `"${createdProduct.name}" saved to your business profile as ${createdProduct.status}.`}
             </span>
           </div>
-          <Link
-            to={`/products/${encodeURIComponent(createdProduct.id)}`}
-            className="text-sm font-medium text-[#1E2852] border-b border-[#9A7434]"
-          >
-            {lang === 'hi' ? 'उत्पाद देखें' : 'View listing'}
-          </Link>
+          <div className="flex flex-wrap gap-3 text-sm font-medium">
+            <Link
+              to={`/business/${createdProduct.businessId}`}
+              className="text-[#1E2852] border-b border-[#9A7434]"
+            >
+              {lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल देखें' : 'View on business profile'}
+            </Link>
+            <Link
+              to="/seller/products"
+              className="text-[#1E2852] border-b border-[#1E2852]"
+            >
+              {lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Manage in Seller Dashboard'}
+            </Link>
+          </div>
         </div>
       )}
 
+      {formError && <StatusText tone="error" label={formError} />}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Voice + Photo New Craft Form */}
         <form
-          onSubmit={handleCreateListing}
+          onSubmit={(e) => void handleCreateListing(e, 'pending')}
           className="lg:col-span-7 bg-[#FAF7F1] border border-[#DDD2C0] p-5 sm:p-6 space-y-5"
         >
           <div className="flex items-center gap-2 border-b border-[#ECE4D6] pb-3">
             <Sparkles className="w-4 h-4 text-[#9A7434]" aria-hidden="true" />
             <h2 className="font-display text-2xl font-semibold text-[#1F1B18]">
-              {lang === 'hi' ? 'नया शिल्प जोड़ें' : 'Add a New Craft Listing'}
+              {lang === 'hi' ? 'नया उत्पाद जोड़ें' : 'Add Product to Business Profile'}
             </h2>
           </div>
 
           {/* Photo Capture / Upload */}
           <div className="space-y-2">
             <span className="block text-sm font-semibold text-[#1F1B18]">
-              {lang === 'hi' ? '1. कार्यशाला फ़ोटो' : '1. Workshop Photo'}
+              {lang === 'hi' ? '1. उत्पाद फ़ोटो (JPEG/PNG ≤ 5 MB)' : '1. Product Photo (JPEG/PNG ≤ 5 MB)'}
             </span>
             <input
               ref={cameraRef}
@@ -313,26 +601,52 @@ export function ProducerPage() {
                   {lang === 'hi' ? 'कोई फ़ोटो नहीं' : 'No photo'}
                 </div>
               )}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => cameraRef.current?.click()}
-                  className="min-h-[44px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" aria-hidden="true" />
-                  <span>{lang === 'hi' ? 'कैमरा' : 'Camera'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => galleryRef.current?.click()}
-                  className="min-h-[44px] px-4 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#ECE4D6] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <ImagePlus className="w-4 h-4" aria-hidden="true" />
-                  <span>{lang === 'hi' ? 'गैलरी' : 'Gallery'}</span>
-                </button>
+              <div className="space-y-2 flex-1 min-w-0">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => cameraRef.current?.click()}
+                    className="min-h-[44px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" aria-hidden="true" />
+                    <span>{lang === 'hi' ? 'कैमरा' : 'Camera'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryRef.current?.click()}
+                    className="min-h-[44px] px-4 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#ECE4D6] text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                    <span>{lang === 'hi' ? 'गैलरी' : 'Gallery'}</span>
+                  </button>
+                  {pendingBlob && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingBlob(null);
+                        setPhotoPreview('');
+                        setPhotoError(null);
+                      }}
+                      className="min-h-[44px] px-3 text-xs font-medium text-[#9E2F26] underline cursor-pointer"
+                    >
+                      {lang === 'hi' ? 'हटाएँ' : 'Remove'}
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  value={publicImageUrl}
+                  onChange={(e) => setPublicImageUrl(e.target.value)}
+                  placeholder={lang === 'hi' ? 'या सार्वजनिक https:// इमेज URL पेस्ट करें' : 'Or paste a public https:// image URL (fallback)'}
+                  className="w-full min-h-[40px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-xs text-[#1F1B18]"
+                />
               </div>
             </div>
-            {photoError && <StatusText tone="error" label={photoError} />}
+            {photoError && (
+              <div className="bg-[#FDF2F2] border border-[#9E2F26]/40 p-3 text-xs text-[#9E2F26] space-y-1">
+                <p className="font-medium">{photoError}</p>
+              </div>
+            )}
           </div>
 
           {/* Product Title with Voice */}
@@ -358,12 +672,8 @@ export function ProducerPage() {
                   )}
                   <span>
                     {listeningField === 'title'
-                      ? lang === 'hi'
-                        ? 'सुन रहे हैं...'
-                        : 'Listening...'
-                      : lang === 'hi'
-                        ? 'बोलकर भरें'
-                        : 'Speak name'}
+                      ? lang === 'hi' ? 'सुन रहे हैं...' : 'Listening...'
+                      : lang === 'hi' ? 'बोलकर भरें' : 'Speak name'}
                   </span>
                 </button>
               )}
@@ -376,19 +686,19 @@ export function ProducerPage() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={lang === 'hi' ? 'अंग्रेज़ी नाम (वैकल्पिक)' : 'English name (e.g. Carved Brass Diya)'}
-                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18] focus:outline-2 focus:outline-[#1E2852]"
+                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18]"
               />
               <input
                 type="text"
                 value={titleHi}
                 onChange={(e) => setTitleHi(e.target.value)}
                 placeholder={lang === 'hi' ? 'हिंदी नाम (जैसे: नक्काशीदार पीतल दीया)' : 'Hindi name (optional)'}
-                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18] focus:outline-2 focus:outline-[#1E2852]"
+                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18]"
               />
             </div>
           </div>
 
-          {/* Category & District */}
+          {/* Category & UP-only 42 Districts */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="prod-cat" className="block text-sm font-semibold text-[#1F1B18] mb-1.5">
@@ -409,7 +719,7 @@ export function ProducerPage() {
             </div>
             <div>
               <label htmlFor="prod-dist" className="block text-sm font-semibold text-[#1F1B18] mb-1.5">
-                {t.filterDistrict}
+                {t.filterDistrict} (UP)
               </label>
               <select
                 id="prod-dist"
@@ -426,10 +736,10 @@ export function ProducerPage() {
             </div>
           </div>
 
-          {/* Price, Lead Days, Capacity */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Price, MOQ, Lead Days, Ready Stock, Monthly Cap */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div>
-              <label htmlFor="prod-price" className="block text-xs sm:text-sm font-semibold text-[#1F1B18] mb-1.5">
+              <label htmlFor="prod-price" className="block text-xs font-semibold text-[#1F1B18] mb-1">
                 {lang === 'hi' ? 'कीमत ₹' : 'Price ₹'}
               </label>
               <input
@@ -439,11 +749,25 @@ export function ProducerPage() {
                 required
                 value={priceInr}
                 onChange={(e) => setPriceInr(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[16px] tabular-nums"
+                className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] tabular-nums"
               />
             </div>
             <div>
-              <label htmlFor="prod-lead" className="block text-xs sm:text-sm font-semibold text-[#1F1B18] mb-1.5">
+              <label htmlFor="prod-moq" className="block text-xs font-semibold text-[#1F1B18] mb-1">
+                MOQ
+              </label>
+              <input
+                id="prod-moq"
+                type="number"
+                min={1}
+                required
+                value={moq}
+                onChange={(e) => setMoq(e.target.value)}
+                className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="prod-lead" className="block text-xs font-semibold text-[#1F1B18] mb-1">
                 {lang === 'hi' ? 'तैयारी दिन' : 'Lead days'}
               </label>
               <input
@@ -454,12 +778,12 @@ export function ProducerPage() {
                 required
                 value={leadDays}
                 onChange={(e) => setLeadDays(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[16px] tabular-nums"
+                className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] tabular-nums"
               />
             </div>
             <div>
-              <label htmlFor="prod-qty" className="block text-xs sm:text-sm font-semibold text-[#1F1B18] mb-1.5">
-                {lang === 'hi' ? 'उपलब्ध नग' : 'Ready pcs'}
+              <label htmlFor="prod-qty" className="block text-xs font-semibold text-[#1F1B18] mb-1">
+                {lang === 'hi' ? 'तैयार स्टॉक' : 'Ready'}
               </label>
               <input
                 id="prod-qty"
@@ -467,9 +791,24 @@ export function ProducerPage() {
                 min={0}
                 max={100000}
                 required
-                value={available}
-                onChange={(e) => setAvailable(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[16px] tabular-nums"
+                value={readyStock}
+                onChange={(e) => setReadyStock(e.target.value)}
+                className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="prod-monthly" className="block text-xs font-semibold text-[#1F1B18] mb-1">
+                {lang === 'hi' ? 'मासिक क्षमता' : 'Monthly'}
+              </label>
+              <input
+                id="prod-monthly"
+                type="number"
+                min={0}
+                max={100000}
+                required
+                value={monthlyCapacity}
+                onChange={(e) => setMonthlyCapacity(e.target.value)}
+                className="w-full min-h-[46px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] tabular-nums"
               />
             </div>
           </div>
@@ -497,12 +836,8 @@ export function ProducerPage() {
                   )}
                   <span>
                     {listeningField === 'story'
-                      ? lang === 'hi'
-                        ? 'सुन रहे हैं...'
-                        : 'Listening...'
-                      : lang === 'hi'
-                        ? 'बोलकर लिखें'
-                        : 'Speak story'}
+                      ? lang === 'hi' ? 'सुन रहे हैं...' : 'Listening...'
+                      : lang === 'hi' ? 'बोलकर लिखें' : 'Speak story'}
                   </span>
                 </button>
               )}
@@ -517,81 +852,119 @@ export function ProducerPage() {
                   ? 'जैसे: मुरादाबाद में हाथ से ढाला गया पारंपरिक पीतल दीया...'
                   : 'e.g. Hand-cast in our Moradabad workshop using recycled brass...'
               }
-              className="w-full px-3 py-2.5 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18] focus:outline-2 focus:outline-[#1E2852]"
+              className="w-full px-3 py-2.5 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[15px] text-[#1F1B18]"
             />
           </div>
 
-          <button
-            type="submit"
-            className="w-full min-h-[52px] px-6 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm uppercase tracking-wider font-medium inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-          >
-            <Save className="w-4 h-4" aria-hidden="true" />
-            <span>{lang === 'hi' ? 'सूची में प्रकाशित करें' : 'Publish Craft Listing'}</span>
-          </button>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="submit"
+              disabled={savingListing}
+              className="flex-1 min-h-[50px] px-5 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              {savingListing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Upload className="w-4 h-4" aria-hidden="true" />}
+              <span>{lang === 'hi' ? 'समीक्षा के लिए भेजें' : 'Submit for Review'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={savingListing}
+              onClick={(e) => void handleCreateListing(e, 'draft')}
+              className="min-h-[50px] px-5 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#ECE4D6] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" aria-hidden="true" />
+              <span>{lang === 'hi' ? 'ड्राफ्ट सहेजें' : 'Save Draft'}</span>
+            </button>
+          </div>
 
           <p className="text-xs text-[#635A50]">
-            {t.detailVerificationNote}
+            {lang === 'hi'
+              ? 'सुरक्षा नियम: नई सूचियाँ ड्राफ्ट या समीक्षा-लंबित स्थिति में सहेजी जाती हैं; कोई भी उत्पाद स्वतः सक्रिय नहीं होता।'
+              : 'Security rule: New listings are saved strictly as draft or pending review and never self-approved to active.'}
           </p>
         </form>
 
-        {/* Right: Quick Capacity Updater */}
+        {/* Right: Owned Business Products Capacity Updater */}
         <div className="lg:col-span-5 bg-[#FAF7F1] border border-[#DDD2C0] p-5 sm:p-6 space-y-4">
-          <h2 className="font-display text-2xl font-semibold text-[#1F1B18] border-b border-[#ECE4D6] pb-3">
-            {lang === 'hi' ? 'उपलब्ध स्टॉक अपडेट करें' : 'Update Ready Capacity'}
-          </h2>
+          <div className="border-b border-[#ECE4D6] pb-3 flex items-center justify-between gap-2">
+            <h2 className="font-display text-2xl font-semibold text-[#1F1B18]">
+              {lang === 'hi' ? 'व्यवसाय की सूचियाँ और क्षमता' : 'Business Listings & Capacity'}
+            </h2>
+            <span className="text-xs text-[#635A50] tabular-nums">{ownedProducts.length}</span>
+          </div>
 
-          {workshopProducts.length === 0 ? (
+          {loadingProducts ? (
+            <p className="text-sm text-[#635A50]">{lang === 'hi' ? 'लोड हो रहा है…' : 'Loading…'}</p>
+          ) : ownedProducts.length === 0 ? (
             <p className="text-sm text-[#635A50]">
               {lang === 'hi'
-                ? 'इस कार्यशाला में अभी कोई शिल्प सूचीबद्ध नहीं है।'
-                : 'No listings found for this workshop yet.'}
+                ? 'इस व्यवसाय प्रोफ़ाइल में अभी कोई Firestore उत्पाद सहेजा नहीं गया है।'
+                : 'No Firestore products saved to this business profile yet.'}
             </p>
           ) : (
             <div className="divide-y divide-[#ECE4D6]">
-              {workshopProducts.map((item) => {
-                const draftVal = capacityDrafts[item.id] ?? String(item.available);
-                const statusMsg = capacityStatus[item.id];
+              {ownedProducts.map((item) => {
+                const draft = capacityDrafts[item.id] ?? {
+                  ready: String(item.readyStock ?? item.available),
+                  monthly: String(item.monthlyProductionCapacity ?? 0),
+                };
+                const status = capacityStatus[item.id];
                 return (
                   <div key={item.id} className="py-3.5 first:pt-1 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-display text-lg font-semibold text-[#1F1B18] leading-snug">
+                        <p className="text-[11px] uppercase tracking-wide font-semibold text-[#9E4B32]">
+                          {item.listingStatus}
+                        </p>
+                        <p className="font-display text-lg font-semibold text-[#1F1B18] leading-snug truncate">
                           {lang === 'hi' ? item.nameHi : item.name}
                         </p>
                         <p className="text-xs text-[#635A50] tabular-nums">
-                          {formatInr(item.priceInr)} · {lang === 'hi' ? 'वर्तमान:' : 'Now:'}{' '}
-                          {formatNumber(item.available)}
+                          {formatInr(item.priceInr)} · ATP: {formatNumber(item.availableToPromise ?? item.available)}
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="number"
                         min={0}
                         max={100000}
-                        aria-label={`Capacity for ${item.name}`}
-                        value={draftVal}
+                        aria-label={`Ready stock for ${item.name}`}
+                        value={draft.ready}
                         onChange={(e) =>
                           setCapacityDrafts((prev) => ({
                             ...prev,
-                            [item.id]: e.target.value,
+                            [item.id]: { ...draft, ready: e.target.value },
                           }))
                         }
-                        className="w-28 min-h-[42px] px-3 rounded-sm border border-[#DDD2C0] bg-[#F6F1E7] text-sm tabular-nums"
+                        className="w-20 min-h-[40px] px-2 rounded-sm border border-[#DDD2C0] bg-[#F6F1E7] text-xs tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={100000}
+                        aria-label={`Monthly capacity for ${item.name}`}
+                        value={draft.monthly}
+                        onChange={(e) =>
+                          setCapacityDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { ...draft, monthly: e.target.value },
+                          }))
+                        }
+                        className="w-20 min-h-[40px] px-2 rounded-sm border border-[#DDD2C0] bg-[#F6F1E7] text-xs tabular-nums"
                       />
                       <button
                         type="button"
                         disabled={busyProductId === item.id}
                         onClick={() => void handleCapacitySave(item)}
-                        className="min-h-[42px] px-4 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#1E2852] hover:text-[#FAF7F1] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="min-h-[40px] px-3 rounded-sm border border-[#1E2852] text-[#1E2852] hover:bg-[#1E2852] hover:text-[#FAF7F1] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
-                        {busyProductId === item.id && (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                        )}
-                        <span>{lang === 'hi' ? 'सेव करें' : 'Update'}</span>
+                        {busyProductId === item.id && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
+                        <span>{lang === 'hi' ? 'अपडेट' : 'Update'}</span>
                       </button>
-                      {statusMsg && (
-                        <span className="text-xs text-[#2A6345] font-medium">{statusMsg}</span>
+                      {status && (
+                        <span className={`text-xs font-medium ${status.tone === 'error' ? 'text-[#9E2F26]' : 'text-[#2A6345]'}`}>
+                          {status.text}
+                        </span>
                       )}
                     </div>
                   </div>

@@ -4,9 +4,11 @@ import {
   ArrowRight,
   Award,
   Building2,
+  Camera,
   CheckCircle2,
   Edit3,
   ExternalLink,
+  ImagePlus,
   Inbox,
   Loader2,
   Newspaper,
@@ -38,6 +40,7 @@ import {
 } from '../lib/capacityService';
 import { formatInr, formatShortDate } from '../lib/format';
 import { getCategoryLabel, getDistrictLabel } from '../lib/i18n';
+import { compressImageFile } from '../lib/imageUtils';
 import {
   createLiveProduct,
   fetchProductsByOwner,
@@ -59,6 +62,11 @@ import {
   updateAllocationStatusAtomic,
   type SavedAllocationSummary,
 } from '../lib/orderService';
+import {
+  dataUrlToUploadBlob,
+  formatWriteErrorMessage,
+  uploadBusinessProductImage,
+} from '../lib/productMediaService';
 import { Link, useRouter } from '../lib/router';
 import type { CraftCategory, Product } from '../types/catalog';
 import type {
@@ -100,7 +108,19 @@ function defaultValidUntil(): string {
 
 export function SellerDashboardPage() {
   const { lang } = useLanguage();
-  const { authReady, firebaseUser, profile, isAdmin, userBusinesses, refreshBusinesses, saveProfile } = useAuth();
+  const {
+    authReady,
+    firebaseUser,
+    profile,
+    isAdmin,
+    userBusinesses,
+    activeBusiness,
+    activeBusinessId,
+    setActiveBusinessId,
+    hasProducerAccess,
+    refreshBusinesses,
+    saveProfile,
+  } = useAuth();
   const { legacyLocalDrafts, clearLegacyLocalDrafts, refresh: refreshCatalog } = useCatalog();
   const { location } = useRouter();
 
@@ -129,6 +149,9 @@ export function SellerDashboardPage() {
   const [pMonthly, setPMonthly] = useState('200');
   const [pLeadDays, setPLeadDays] = useState('12');
   const [pImageUrl, setPImageUrl] = useState('');
+  const [pPhotoPreview, setPPhotoPreview] = useState<string | null>(null);
+  const [pPhotoBlob, setPPhotoBlob] = useState<{ blob: Blob; mimeType: string } | null>(null);
+  const [pPhotoError, setPPhotoError] = useState<string | null>(null);
   const [pStory, setPStory] = useState('');
   const [pCustom, setPCustom] = useState('');
 
@@ -176,8 +199,8 @@ export function SellerDashboardPage() {
   const [postImageUrl, setPostImageUrl] = useState('');
   const [postStatus, setPostStatus] = useState<BusinessPostStatus>('published');
 
-  const activeBusiness = userBusinesses[0] ?? null;
-  const isProducerUser = hasProducerCapability(profile?.capabilities, profile?.role) || userBusinesses.length > 0;
+  const isProducerUser =
+    hasProducerAccess || hasProducerCapability(profile?.capabilities, profile?.role) || userBusinesses.length > 0;
 
   useEffect(() => {
     setTab(initialTabFromPath(location.pathname));
@@ -227,11 +250,11 @@ export function SellerDashboardPage() {
       }
       setCapEdits(edits);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not load seller workspace.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setLoading(false);
     }
-  }, [firebaseUser]);
+  }, [firebaseUser, lang]);
 
   useEffect(() => {
     if (authReady) {
@@ -249,6 +272,33 @@ export function SellerDashboardPage() {
     );
   };
 
+  const handlePickProductPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setPPhotoError(null);
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setPPhotoError(
+        lang === 'hi'
+          ? 'कृपया JPEG, PNG या WebP फ़ोटो चुनें।'
+          : 'Please choose a JPEG, PNG, or WebP photo.',
+      );
+      return;
+    }
+    try {
+      const compressed = await compressImageFile(file);
+      const converted = await dataUrlToUploadBlob(compressed.previewDataUrl);
+      if (converted.blob.size > 5 * 1024 * 1024) {
+        setPPhotoError(
+          lang === 'hi' ? 'फ़ोटो का आकार 5 MB से कम होना चाहिए।' : 'Photo must be under 5 MB.',
+        );
+        return;
+      }
+      setPPhotoPreview(compressed.previewDataUrl);
+      setPPhotoBlob(converted);
+    } catch (err) {
+      setPPhotoError(formatWriteErrorMessage(err, lang));
+    }
+  };
+
   const handleCreateProduct = async (event: FormEvent, status: 'draft' | 'pending') => {
     event.preventDefault();
     if (!firebaseUser || !activeBusiness) return;
@@ -260,6 +310,22 @@ export function SellerDashboardPage() {
     setErrorMsg(null);
     setNotice(null);
     try {
+      let resolvedImageUrl = pImageUrl.trim();
+      let storageWarning = '';
+      if (pPhotoBlob) {
+        try {
+          resolvedImageUrl = await uploadBusinessProductImage({
+            businessId: activeBusiness.businessId,
+            file: pPhotoBlob.blob,
+            mimeType: pPhotoBlob.mimeType,
+            lang,
+          });
+        } catch (uploadErr) {
+          storageWarning = formatWriteErrorMessage(uploadErr, lang);
+          setPPhotoError(storageWarning);
+        }
+      }
+
       await createLiveProduct({
         ownerUid: firebaseUser.uid,
         businessId: activeBusiness.businessId,
@@ -276,7 +342,7 @@ export function SellerDashboardPage() {
         readyStock: Number(pReady) || 0,
         monthlyProductionCapacity: Number(pMonthly) || 0,
         leadDays: Number(pLeadDays) || 14,
-        imageUrl: pImageUrl,
+        imageUrl: resolvedImageUrl,
         story: pStory || `Handcrafted ${pName} from ${pDistrict}, Uttar Pradesh.`,
         customisationOptions: pCustom,
         listingStatus: status,
@@ -286,20 +352,26 @@ export function SellerDashboardPage() {
       setPStory('');
       setPCustom('');
       setPImageUrl('');
+      setPPhotoPreview(null);
+      setPPhotoBlob(null);
       setShowNewForm(false);
       setNotice(
-        status === 'pending'
+        storageWarning
           ? lang === 'hi'
-            ? 'उत्पाद समीक्षा के लिए भेजा गया।'
-            : 'Product submitted for review.'
-          : lang === 'hi'
-            ? 'उत्पाद ड्राफ्ट के रूप में सहेजा गया।'
-            : 'Product saved as draft.',
+            ? `उत्पाद ${status === 'pending' ? 'समीक्षा के लिए' : 'ड्राफ्ट के रूप में'} सहेजा गया, लेकिन फ़ोटो अपलोड नहीं हो सका।`
+            : `Product saved as ${status}, but photo upload failed (${storageWarning}).`
+          : status === 'pending'
+            ? lang === 'hi'
+              ? 'उत्पाद समीक्षा के लिए भेजा गया।'
+              : 'Product submitted for review.'
+            : lang === 'hi'
+              ? 'उत्पाद ड्राफ्ट के रूप में सहेजा गया।'
+              : 'Product saved as draft.',
       );
       await loadData();
       await refreshCatalog();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save product.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -342,7 +414,7 @@ export function SellerDashboardPage() {
       );
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not import legacy drafts.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -367,7 +439,7 @@ export function SellerDashboardPage() {
       );
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update capacity.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -382,7 +454,7 @@ export function SellerDashboardPage() {
       await loadData();
       await refreshCatalog();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not update listing status.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -584,7 +656,7 @@ export function SellerDashboardPage() {
           : 'GI claim submitted for review. It will remain unverified until reviewed.',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not submit GI claim.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -611,7 +683,7 @@ export function SellerDashboardPage() {
           : 'Producer capability enabled. Complete business registration to publish live listings and posts.',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not enable producer role.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -677,7 +749,7 @@ export function SellerDashboardPage() {
       resetPostForm();
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save post.');
+      setErrorMsg(formatWriteErrorMessage(err, lang));
     } finally {
       setBusyId(null);
     }
@@ -823,10 +895,10 @@ export function SellerDashboardPage() {
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Link>
             <Link
-              to="/producer"
+              to="/buyer/dashboard"
               className="min-h-[48px] px-5 border border-[#DDD2C0] hover:border-[#1E2852] text-[#1F1B18] font-medium inline-flex items-center gap-2 rounded-sm"
             >
-              <span>{lang === 'hi' ? 'वॉइस + फ़ोटो स्टूडियो' : 'Voice + Photo Listing Tool'}</span>
+              <span>{lang === 'hi' ? 'खरीदार डैशबोर्ड' : 'Buyer Dashboard'}</span>
             </Link>
           </div>
         </div>
@@ -834,18 +906,21 @@ export function SellerDashboardPage() {
     );
   }
 
-  const activeCount = myProducts.filter((p) => p.listingStatus === 'active').length;
+  const scopedProducts = myProducts.filter((p) => p.businessId === activeBusiness.businessId);
+  const scopedPosts = myPosts.filter((p) => p.businessId === activeBusiness.businessId);
+  const scopedQuotes = quotes.filter((q) => !q.businessId || q.businessId === activeBusiness.businessId);
+  const activeCount = scopedProducts.filter((p) => p.listingStatus === 'active').length;
   const openRfqsCount = rfqs.filter((r) => r.status === 'invited' || r.status === 'viewed').length;
   const pendingAllocCount = allocations.filter((a) => a.status === 'pending').length;
-  const publishedPostsCount = myPosts.filter((p) => p.status === 'published').length;
+  const publishedPostsCount = scopedPosts.filter((p) => p.status === 'published').length;
 
   const tabs: Array<{ id: SellerTab; label: string; icon: typeof Package; count?: number }> = [
     { id: 'overview', label: lang === 'hi' ? 'सारांश' : 'Overview', icon: TrendingUp },
-    { id: 'products', label: lang === 'hi' ? 'उत्पाद' : 'Products', icon: Package, count: myProducts.length },
-    { id: 'posts', label: lang === 'hi' ? 'कार्यशाला पोस्ट' : 'Workshop Posts', icon: Newspaper, count: myPosts.length },
+    { id: 'products', label: lang === 'hi' ? 'उत्पाद' : 'Products', icon: Package, count: scopedProducts.length },
+    { id: 'posts', label: lang === 'hi' ? 'कार्यशाला पोस्ट' : 'Workshop Posts', icon: Newspaper, count: scopedPosts.length },
     { id: 'capacity', label: lang === 'hi' ? 'क्षमता / ATP' : 'Capacity', icon: RefreshCw },
     { id: 'rfqs', label: lang === 'hi' ? 'RFQ इनबॉक्स' : 'RFQ Inbox', icon: Inbox, count: openRfqsCount },
-    { id: 'quotes', label: lang === 'hi' ? 'मेरे कोटेशन' : 'Quotes', icon: Send, count: quotes.length },
+    { id: 'quotes', label: lang === 'hi' ? 'मेरे कोटेशन' : 'Quotes', icon: Send, count: scopedQuotes.length },
     { id: 'allocations', label: lang === 'hi' ? 'ऑर्डर आवंटन' : 'Awards', icon: CheckCircle2, count: pendingAllocCount },
     { id: 'gi', label: lang === 'hi' ? 'GI दावे' : 'GI Claims', icon: Award },
   ];
@@ -867,6 +942,25 @@ export function SellerDashboardPage() {
               {lang === 'hi' ? 'प्रोफ़ाइल स्थिति:' : 'Status:'} {activeBusiness.profileStatus.replace(/_/g, ' ')}
             </span>
           </div>
+          {userBusinesses.length > 1 && (
+            <div className="pt-2 flex flex-wrap items-center gap-2">
+              <label htmlFor="seller-business-switcher" className="text-xs font-semibold text-[#1F1B18]">
+                {lang === 'hi' ? 'सक्रिय व्यवसाय:' : 'Active business:'}
+              </label>
+              <select
+                id="seller-business-switcher"
+                value={activeBusinessId ?? activeBusiness.businessId}
+                onChange={(e) => setActiveBusinessId(e.target.value)}
+                className="min-h-[38px] px-2.5 border border-[#DDD2C0] bg-[#FAF7F1] text-xs font-medium text-[#1F1B18] rounded-sm"
+              >
+                {userBusinesses.map((biz) => (
+                  <option key={biz.businessId} value={biz.businessId}>
+                    {biz.displayName} ({getDistrictLabel(biz.district, lang, DISTRICT_HINDI_MAP)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
           <Link
@@ -967,7 +1061,7 @@ export function SellerDashboardPage() {
               { label: lang === 'hi' ? 'सक्रिय उत्पाद' : 'Active Live Products', value: activeCount },
               { label: lang === 'hi' ? 'प्रकाशित पोस्ट' : 'Published Posts', value: publishedPostsCount },
               { label: lang === 'hi' ? 'खुले RFQ' : 'Open RFQ Invitations', value: openRfqsCount },
-              { label: lang === 'hi' ? 'भेजे गए कोटेशन' : 'Submitted Quotes', value: quotes.length },
+              { label: lang === 'hi' ? 'भेजे गए कोटेशन' : 'Submitted Quotes', value: scopedQuotes.length },
               { label: lang === 'hi' ? 'लंबित ऑर्डर आवंटन' : 'Pending Awards', value: pendingAllocCount },
             ].map((stat) => (
               <div key={stat.label} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-1">
@@ -1171,10 +1265,67 @@ export function SellerDashboardPage() {
                 ))}
               </div>
 
+              <div className="space-y-3 border border-dashed border-[#DDD2C0] bg-[#F6F1E7] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F1B18]">
+                      {lang === 'hi' ? 'उत्पाद फ़ोटो अपलोड (Firebase Storage · JPEG/PNG ≤ 5 MB)' : 'Product Photo Upload (Firebase Storage · JPEG/PNG ≤ 5 MB)'}
+                    </p>
+                    <p className="text-[11px] text-[#635A50]">
+                      {lang === 'hi'
+                        ? `फ़ाइल सुरक्षित रूप से businesses/${activeBusiness.businessId}/public/ में अपलोड होगी।`
+                        : `Uploaded to businesses/${activeBusiness.businessId}/public/ matching Storage rules.`}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <label className="min-h-[40px] px-3 bg-[#1E2852] text-[#FAF7F1] text-xs font-semibold inline-flex items-center gap-1.5 rounded-sm cursor-pointer">
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{lang === 'hi' ? 'फ़ोटो चुनें' : 'Choose / Capture Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        onChange={(e) => {
+                          void handlePickProductPhoto(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {pPhotoPreview && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPPhotoPreview(null);
+                          setPPhotoBlob(null);
+                          setPPhotoError(null);
+                        }}
+                        className="min-h-[40px] px-3 border border-[#DDD2C0] text-xs text-[#9E2F26] rounded-sm cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'हटाएँ' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {pPhotoPreview && (
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={pPhotoPreview}
+                      alt={lang === 'hi' ? 'चयनित उत्पाद फ़ोटो पूर्वावलोकन' : 'Selected product photo preview'}
+                      className="w-20 h-20 object-cover border border-[#DDD2C0]"
+                    />
+                    <span className="text-xs text-[#2D6A4F] inline-flex items-center gap-1">
+                      <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      {lang === 'hi' ? 'सहेजते समय अपलोड के लिए तैयार' : 'Ready to upload on save'}
+                    </span>
+                  </div>
+                )}
+                {pPhotoError && <StatusText tone="error" label={pPhotoError} />}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#1F1B18] mb-1">
-                    {lang === 'hi' ? 'चित्र URL (वैकल्पिक)' : 'Public Image URL (optional, https://)'}
+                    {lang === 'hi' ? 'सार्वजनिक चित्र URL (वैकल्पिक, यदि Storage बंद हो)' : 'Public Image URL fallback (optional, https://)'}
                   </label>
                   <input
                     type="url"
@@ -1231,13 +1382,13 @@ export function SellerDashboardPage() {
             </form>
           )}
 
-          {myProducts.length === 0 ? (
+          {scopedProducts.length === 0 ? (
             <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">
-              {lang === 'hi' ? 'अभी कोई लाइव उत्पाद नहीं है।' : 'No live Firestore products yet. Add your first product above.'}
+              {lang === 'hi' ? 'इस व्यवसाय के लिए अभी कोई लाइव उत्पाद नहीं है।' : 'No live Firestore products for this business yet. Add your first product above.'}
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {myProducts.map((p) => (
+              {scopedProducts.map((p) => (
                 <div key={p.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -1448,16 +1599,16 @@ export function SellerDashboardPage() {
 
           <div className="lg:col-span-7 space-y-3">
             <h2 className="font-display text-xl font-semibold text-[#1F1B18]">
-              {lang === 'hi' ? `मेरी पोस्ट (${myPosts.length})` : `My Workshop Posts (${myPosts.length})`}
+              {lang === 'hi' ? `मेरी पोस्ट (${scopedPosts.length})` : `My Workshop Posts (${scopedPosts.length})`}
             </h2>
-            {myPosts.length === 0 ? (
+            {scopedPosts.length === 0 ? (
               <div className="bg-[#FAF7F1] border border-[#DDD2C0] p-6 text-sm text-[#635A50]">
                 {lang === 'hi'
                   ? 'अभी कोई कार्यशाला पोस्ट नहीं है। खरीदार फ़ीड पर अपना नया बैच या कहानी साझा करें।'
-                  : 'No workshop posts yet. Publish an update to appear on your business profile and the buyer discovery feed.'}
+                  : 'No workshop posts for this business yet. Publish an update to appear on your business profile and the buyer discovery feed.'}
               </div>
             ) : (
-              myPosts.map((post) => {
+              scopedPosts.map((post) => {
                 const typeMeta = POST_TYPES.find((t) => t.id === post.postType);
                 return (
                   <article key={post.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-2.5">
@@ -1529,13 +1680,13 @@ export function SellerDashboardPage() {
               ? 'उपलब्ध क्षमता (ATP) = तैयार स्टॉक + मासिक क्षमता − प्रतिबद्ध − आरक्षित। 14 दिन से पुरानी क्षमता को स्टेल माना जाता है।'
               : 'Available-to-Promise (ATP) = ready stock + monthly capacity − committed − reserved. Capacity older than 14 days is flagged stale during bulk matching.'}
           </p>
-          {myProducts.length === 0 ? (
+          {scopedProducts.length === 0 ? (
             <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">
               {lang === 'hi' ? 'क्षमता अपडेट करने के लिए पहले उत्पाद जोड़ें।' : 'Add a product first to manage live inventory capacity.'}
             </p>
           ) : (
             <div className="space-y-3">
-              {myProducts.map((p) => {
+              {scopedProducts.map((p) => {
                 const edit = capEdits[p.id] ?? { ready: '0', monthly: '0', leadDays: '14' };
                 const stale = isCapacityStale(p.capacityUpdatedAt);
                 const ageDays = getCapacityAgeDays(p.capacityUpdatedAt);
@@ -1726,7 +1877,7 @@ export function SellerDashboardPage() {
                 <label className="block text-xs font-semibold mb-1">Link Live Product (optional, reserves ATP on award)</label>
                 <select value={qProductId} onChange={(e) => setQProductId(e.target.value)} className="w-full min-h-[44px] px-3 border border-[#DDD2C0] text-sm bg-[#FAF7F1]">
                   <option value="">— Custom quoted item —</option>
-                  {myProducts.map((p) => (
+                  {scopedProducts.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} (ATP: {p.availableToPromise ?? p.available})
                     </option>
@@ -1791,12 +1942,12 @@ export function SellerDashboardPage() {
             </form>
           )}
 
-          {quotes.length === 0 ? (
+          {scopedQuotes.length === 0 ? (
             <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">
-              {lang === 'hi' ? 'आपने अभी कोई कोटेशन नहीं भेजा है।' : 'No quotes submitted yet.'}
+              {lang === 'hi' ? 'आपने अभी कोई कोटेशन नहीं भेजा है।' : 'No quotes submitted for this business yet.'}
             </p>
           ) : (
-            quotes.map((q) => {
+            scopedQuotes.map((q) => {
               const editable =
                 q.status === 'submitted' || q.status === 'revised' || q.status === 'clarification_requested';
               return (

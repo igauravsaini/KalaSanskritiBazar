@@ -62,6 +62,10 @@ export function AuthPage({ modeRoute = 'chooser' }: AuthPageProps) {
     profileLoading,
     isAdmin,
     userBusinesses,
+    activeBusiness,
+    activeBusinessId,
+    setActiveBusinessId,
+    hasProducerAccess,
     unreadNotifications,
     signInWithGoogle,
     signInWithEmail,
@@ -434,6 +438,100 @@ export function AuthPage({ modeRoute = 'chooser' }: AuthPageProps) {
                 </p>
               </div>
 
+              {/* Business Profile & Selling Section directly inside Profile */}
+              <div className="bg-[#F6F1E7] border border-[#DDD2C0] p-4 space-y-3 rounded-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#9E4B32]" aria-hidden="true" />
+                    <span className="text-sm font-semibold text-[#1F1B18]">
+                      {lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल और बिक्री' : 'Business Profile & Selling'}
+                    </span>
+                  </div>
+                  <span className="text-xs font-medium text-[#635A50] tabular-nums">
+                    {userBusinesses.length === 0
+                      ? (lang === 'hi' ? 'कोई व्यवसाय नहीं' : 'No business profile yet')
+                      : `${userBusinesses.length} ${lang === 'hi' ? 'पंजीकृत' : userBusinesses.length === 1 ? 'profile' : 'profiles'}`}
+                  </span>
+                </div>
+
+                {activeBusiness ? (
+                  <div className="space-y-3">
+                    {userBusinesses.length > 1 && (
+                      <div>
+                        <label htmlFor="profile-business-switcher" className="block text-xs font-medium text-[#635A50] mb-1">
+                          {lang === 'hi' ? 'सक्रिय व्यवसाय बदलें' : 'Active business profile'}
+                        </label>
+                        <select
+                          id="profile-business-switcher"
+                          value={activeBusinessId ?? activeBusiness.businessId}
+                          onChange={(e) => setActiveBusinessId(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-sm text-[#1F1B18]"
+                        >
+                          {userBusinesses.map((biz) => (
+                            <option key={biz.businessId} value={biz.businessId}>
+                              {biz.displayName} · {getDistrictLabel(biz.district, lang, DISTRICT_HINDI_MAP)} ({biz.profileStatus.replace(/_/g, ' ')})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#635A50]">
+                      <span className="font-semibold text-[#1F1B18]">{activeBusiness.displayName}</span>
+                      <span>
+                        {lang === 'hi' ? 'स्थिति:' : 'Status:'}{' '}
+                        <strong className="text-[#1E2852] uppercase">
+                          {activeBusiness.profileStatus.replace(/_/g, ' ')}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Link
+                        to="/seller/dashboard"
+                        className="min-h-[42px] px-3 bg-[#1E2852] text-[#FAF7F1] text-xs font-semibold inline-flex items-center justify-center rounded-sm"
+                      >
+                        {lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard'}
+                      </Link>
+                      <Link
+                        to={`/business/${activeBusiness.businessId}`}
+                        className="min-h-[42px] px-3 border border-[#1E2852] text-[#1E2852] text-xs font-semibold inline-flex items-center justify-center rounded-sm"
+                      >
+                        {lang === 'hi' ? 'स्टोरफ्रंट देखें' : 'View Storefront'}
+                      </Link>
+                      {hasProducerAccess && (
+                        <Link
+                          to="/producer"
+                          className="min-h-[42px] px-3 border border-[#9A7434] text-[#1F1B18] bg-[#FAF7F1] text-xs font-semibold inline-flex items-center justify-center rounded-sm"
+                        >
+                          {lang === 'hi' ? 'उत्पाद अपलोड स्टूडियो' : 'Upload Studio'}
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#635A50] leading-relaxed">
+                    {lang === 'hi'
+                      ? 'उत्पाद जोड़ने, फ़ोटो अपलोड करने और थोक RFQ प्राप्त करने के लिए अपना व्यवसाय प्रोफ़ाइल बनाएँ।'
+                      : 'Create a business profile to unlock product uploads, workshop posts, capacity updates, and bulk RFQ quotations.'}
+                  </p>
+                )}
+
+                <div className="pt-1">
+                  <Link
+                    to="/business/register"
+                    className="min-h-[42px] px-4 border border-[#9E4B32] text-[#9E4B32] hover:bg-[#9E4B32] hover:text-[#FAF7F1] text-xs font-semibold inline-flex items-center justify-center gap-1.5 rounded-sm transition-colors"
+                  >
+                    <span>
+                      {userBusinesses.length > 0
+                        ? (lang === 'hi' ? '+ नया व्यवसाय प्रोफ़ाइल बनाएँ' : '+ Create Another Business Profile')
+                        : (lang === 'hi' ? 'व्यवसाय प्रोफ़ाइल बनाएँ' : 'Create Business Profile')}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#ECE4D6]">
                 <Link
                   to="/buyer/dashboard"
@@ -445,14 +543,10 @@ export function AuthPage({ modeRoute = 'chooser' }: AuthPageProps) {
                   )}
                 </Link>
                 <Link
-                  to={userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register'}
+                  to="/orders"
                   className="min-h-[44px] px-4 border border-[#DDD2C0] hover:border-[#1E2852] bg-[#F6F1E7] text-sm font-medium text-[#1F1B18] inline-flex items-center justify-between rounded-sm"
                 >
-                  <span>
-                    {userBusinesses.length > 0
-                      ? (lang === 'hi' ? 'व्यवसाय / विक्रेता डैशबोर्ड' : 'Business Dashboard')
-                      : (lang === 'hi' ? 'व्यवसाय पंजीकृत करें' : 'Register Business')}
-                  </span>
+                  <span>{t.navMyOrders}</span>
                 </Link>
                 {isAdmin && (
                   <Link

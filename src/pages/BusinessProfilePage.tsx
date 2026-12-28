@@ -23,7 +23,10 @@ import {
 import { isCapacityStale } from '../lib/capacityService';
 import { formatShortDate } from '../lib/format';
 import { getCategoryLabel, getDistrictLabel } from '../lib/i18n';
-import { fetchProductsByBusiness } from '../lib/marketplaceProductService';
+import {
+  fetchProductsByBusiness,
+  fetchProductsByBusinessForOwner,
+} from '../lib/marketplaceProductService';
 import { Link } from '../lib/router';
 import type { Product } from '../types/catalog';
 import type { BusinessPost, BusinessPublicProfile } from '../types/marketplace';
@@ -33,22 +36,29 @@ export function BusinessProfilePage({ businessId }: { businessId: string }) {
   const { firebaseUser, isAdmin } = useAuth();
   const [business, setBusiness] = useState<BusinessPublicProfile | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [ownerProducts, setOwnerProducts] = useState<Product[]>([]);
   const [posts, setPosts] = useState<BusinessPost[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setOwnerProducts([]);
     Promise.all([
       fetchPublicBusiness(businessId).catch(() => null),
       fetchProductsByBusiness(businessId).catch(() => []),
       fetchPublishedPostsByBusiness(businessId).catch(() => []),
     ])
-      .then(([biz, list, bizPosts]) => {
+      .then(async ([biz, list, bizPosts]) => {
         if (!active) return;
         setBusiness(biz);
         setProducts(list);
         setPosts(bizPosts);
+        if (biz && canManageBusinessResource(firebaseUser?.uid, biz.ownerUid, isAdmin)) {
+          const allOwned = await fetchProductsByBusinessForOwner(businessId, biz.ownerUid).catch(() => []);
+          if (!active) return;
+          setOwnerProducts(allOwned);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -56,7 +66,7 @@ export function BusinessProfilePage({ businessId }: { businessId: string }) {
     return () => {
       active = false;
     };
-  }, [businessId]);
+  }, [businessId, firebaseUser?.uid, isAdmin]);
 
   if (loading) {
     return (
@@ -89,8 +99,20 @@ export function BusinessProfilePage({ businessId }: { businessId: string }) {
 
   const vs = business.publicVerificationSummary;
   const isOwner = canManageBusinessResource(firebaseUser?.uid, business.ownerUid, isAdmin);
-  const freshListingsCount = products.filter((p) => !isCapacityStale(p.capacityUpdatedAt)).length;
-  const latestCapacityUpdate = products
+  const publicProductMap = new Map(products.map((p) => [p.id, p]));
+  if (isOwner) {
+    for (const p of ownerProducts) {
+      if (p.listingStatus === 'active' && !publicProductMap.has(p.id)) {
+        publicProductMap.set(p.id, p);
+      }
+    }
+  }
+  const activeProducts = Array.from(publicProductMap.values());
+  const ownerPendingProducts = isOwner
+    ? ownerProducts.filter((p) => p.listingStatus !== 'active')
+    : [];
+  const freshListingsCount = activeProducts.filter((p) => !isCapacityStale(p.capacityUpdatedAt)).length;
+  const latestCapacityUpdate = activeProducts
     .map((p) => p.capacityUpdatedAt)
     .filter(Boolean)
     .sort()
@@ -193,14 +215,14 @@ export function BusinessProfilePage({ businessId }: { businessId: string }) {
           </div>
           <div>
             <span className="text-[#635A50] block">{lang === 'hi' ? 'सक्रिय उत्पाद' : 'Published Listings'}</span>
-            <span className="font-semibold text-[#1F1B18] mt-0.5 block tabular-nums">{products.length}</span>
+            <span className="font-semibold text-[#1F1B18] mt-0.5 block tabular-nums">{activeProducts.length}</span>
           </div>
           <div>
             <span className="text-[#635A50] block">{lang === 'hi' ? 'क्षमता ताज़गी' : 'Capacity Freshness'}</span>
             <span className="font-semibold text-[#1F1B18] mt-0.5 inline-flex items-center gap-1 tabular-nums">
               <Clock className="w-3.5 h-3.5 text-[#9A7434]" aria-hidden="true" />
               {latestCapacityUpdate
-                ? `${freshListingsCount}/${products.length} fresh`
+                ? `${freshListingsCount}/${activeProducts.length} fresh`
                 : lang === 'hi' ? 'कोई अपडेट नहीं' : 'No live ATP yet'}
             </span>
           </div>
@@ -310,18 +332,75 @@ export function BusinessProfilePage({ businessId }: { businessId: string }) {
             </span>
           </span>
         </div>
-        {products.length === 0 ? (
+        {activeProducts.length === 0 ? (
           <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">
             {lang === 'hi' ? 'अभी कोई सक्रिय उत्पाद सूचीबद्ध नहीं है।' : 'No active listings published yet.'}
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {products.map((item) => (
+            {activeProducts.map((item) => (
               <ProductCard key={item.id} product={item} />
             ))}
           </div>
         )}
       </section>
+
+      {/* Owner-only preview of non-active (draft / pending / paused) products */}
+      {isOwner && ownerPendingProducts.length > 0 && (
+        <section className="space-y-4 border-t border-dashed border-[#9A7434] pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="font-display text-2xl font-semibold text-[#1F1B18]">
+                {lang === 'hi'
+                  ? 'स्वामी पूर्वावलोकन: ड्राफ्ट / समीक्षाधीन / रोके गए उत्पाद'
+                  : 'Owner Preview: Draft / Pending / Paused Listings'}
+              </h2>
+              <p className="text-xs text-[#635A50]">
+                {lang === 'hi'
+                  ? 'ये लिस्टिंग केवल आपको दिखती हैं। सार्वजनिक खरीदारों को वे तभी दिखेंगी जब समीक्षा के बाद सक्रिय (active) हो जाएँ।'
+                  : 'Visible only to you (business owner). Public buyers only see listings after review sets them active.'}
+              </p>
+            </div>
+            <Link
+              to="/seller/products"
+              className="min-h-[40px] px-3.5 border border-[#1E2852] text-[#1E2852] text-xs font-semibold inline-flex items-center rounded-sm"
+            >
+              {lang === 'hi' ? 'विक्रेता डैशबोर्ड में प्रबंधित करें' : 'Manage in Seller Dashboard'}
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {ownerPendingProducts.map((item) => (
+              <article key={item.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-2.5">
+                {item.imageUrl && (
+                  <img
+                    src={item.imageUrl}
+                    alt={lang === 'hi' ? item.nameHi || item.name : item.name}
+                    loading="lazy"
+                    className="w-full aspect-[4/3] object-cover border border-[#DDD2C0]"
+                  />
+                )}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] uppercase tracking-wide font-semibold text-[#9A7434]">
+                      {item.listingStatus} · {getCategoryLabel(item.category, lang)}
+                    </p>
+                    <h3 className="font-display text-lg font-semibold text-[#1F1B18] truncate">
+                      {lang === 'hi' ? item.nameHi || item.name : item.name}
+                    </h3>
+                    <p className="text-xs text-[#635A50]">
+                      {getDistrictLabel(item.district, lang, DISTRICT_HINDI_MAP)}
+                    </p>
+                  </div>
+                  <span className="text-sm font-semibold text-[#1F1B18] tabular-nums shrink-0">
+                    ₹{item.priceInr}
+                  </span>
+                </div>
+                <p className="text-xs text-[#635A50] line-clamp-2">{item.story}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

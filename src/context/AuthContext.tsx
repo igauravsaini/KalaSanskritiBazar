@@ -17,6 +17,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
+import { hasProducerCapability } from '../lib/businessPostService';
 import { fetchBusinessesByOwner } from '../lib/businessService';
 import { auth, googleProvider } from '../lib/firebase';
 import { fetchUserNotifications } from '../lib/marketplaceService';
@@ -36,6 +37,10 @@ interface AuthContextValue {
   profileLoading: boolean;
   isAdmin: boolean;
   userBusinesses: BusinessPublicProfile[];
+  activeBusinessId: string | null;
+  activeBusiness: BusinessPublicProfile | null;
+  setActiveBusinessId: (businessId: string) => void;
+  hasProducerAccess: boolean;
   unreadNotifications: number;
   refreshBusinesses: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
@@ -68,6 +73,23 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function readStoredBusinessId(uid: string): string | null {
+  try {
+    return window.localStorage.getItem(`ksb:activeBusiness:${uid}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredBusinessId(uid: string, businessId: string | null): void {
+  try {
+    if (businessId) window.localStorage.setItem(`ksb:activeBusiness:${uid}`, businessId);
+    else window.localStorage.removeItem(`ksb:activeBusiness:${uid}`);
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -75,33 +97,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [userBusinesses, setUserBusinesses] = useState<BusinessPublicProfile[]>([]);
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
 
-  const loadUserExtras = useCallback(async (user: User | null) => {
-    if (!user) {
-      setIsAdmin(false);
-      setUserBusinesses([]);
-      setUnreadNotifications(0);
+  const syncSelectedBusiness = useCallback((uid: string | null, businesses: BusinessPublicProfile[]) => {
+    if (!uid || businesses.length === 0) {
+      setSelectedBusinessId(null);
       return;
     }
-    const [adminFlag, businesses, notifications] = await Promise.all([
-      checkIsAdminUser(user).catch(() => false),
-      fetchBusinessesByOwner(user.uid).catch(() => []),
-      fetchUserNotifications(user.uid).catch(() => []),
-    ]);
-    setIsAdmin(adminFlag);
-    setUserBusinesses(businesses);
-    setUnreadNotifications(notifications.filter((n) => !n.read).length);
+    const stored = readStoredBusinessId(uid);
+    const validStored = stored && businesses.some((b) => b.businessId === stored) ? stored : null;
+    const nextId = validStored ?? businesses[0].businessId;
+    setSelectedBusinessId(nextId);
+    writeStoredBusinessId(uid, nextId);
   }, []);
+
+  const setActiveBusinessId = useCallback(
+    (businessId: string) => {
+      if (!firebaseUser) return;
+      if (!userBusinesses.some((b) => b.businessId === businessId)) return;
+      setSelectedBusinessId(businessId);
+      writeStoredBusinessId(firebaseUser.uid, businessId);
+    },
+    [firebaseUser, userBusinesses],
+  );
+
+  const loadUserExtras = useCallback(
+    async (user: User | null) => {
+      if (!user) {
+        setIsAdmin(false);
+        setUserBusinesses([]);
+        setSelectedBusinessId(null);
+        setUnreadNotifications(0);
+        return;
+      }
+      const [adminFlag, businesses, notifications] = await Promise.all([
+        checkIsAdminUser(user).catch(() => false),
+        fetchBusinessesByOwner(user.uid).catch(() => []),
+        fetchUserNotifications(user.uid).catch(() => []),
+      ]);
+      setIsAdmin(adminFlag);
+      setUserBusinesses(businesses);
+      syncSelectedBusiness(user.uid, businesses);
+      setUnreadNotifications(notifications.filter((n) => !n.read).length);
+    },
+    [syncSelectedBusiness],
+  );
 
   const refreshBusinesses = useCallback(async () => {
     if (!auth.currentUser) {
       setUserBusinesses([]);
+      setSelectedBusinessId(null);
       return;
     }
     const list = await fetchBusinessesByOwner(auth.currentUser.uid).catch(() => []);
     setUserBusinesses(list);
-  }, []);
+    syncSelectedBusiness(auth.currentUser.uid, list);
+  }, [syncSelectedBusiness]);
 
   const refreshNotifications = useCallback(async () => {
     if (!auth.currentUser) {
@@ -140,15 +192,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsubscribe;
   }, [loadUserExtras]);
 
-  const signInWithGoogle = useCallback(async (preferredLang: 'en' | 'hi') => {
-    const credential = await signInWithPopup(auth, googleProvider);
-    const saved = await recordUserLogin(credential.user, {
-      provider: 'google.com',
-      preferredLang,
-    });
-    setProfile(saved);
-    await loadUserExtras(credential.user);
-  }, [loadUserExtras]);
+  const signInWithGoogle = useCallback(
+    async (preferredLang: 'en' | 'hi') => {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const saved = await recordUserLogin(credential.user, {
+        provider: 'google.com',
+        preferredLang,
+      });
+      setProfile(saved);
+      await loadUserExtras(credential.user);
+    },
+    [loadUserExtras],
+  );
 
   const signInWithEmail = useCallback(
     async (email: string, password: string, preferredLang: 'en' | 'hi') => {
@@ -224,8 +279,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setIsAdmin(false);
     setUserBusinesses([]);
+    setSelectedBusinessId(null);
     setUnreadNotifications(0);
   }, []);
+
+  const activeBusiness = useMemo(() => {
+    if (userBusinesses.length === 0) return null;
+    if (selectedBusinessId) {
+      const found = userBusinesses.find((b) => b.businessId === selectedBusinessId);
+      if (found) return found;
+    }
+    return userBusinesses[0];
+  }, [userBusinesses, selectedBusinessId]);
+
+  const hasProducerAccess = useMemo(
+    () =>
+      Boolean(
+        firebaseUser &&
+          (hasProducerCapability(profile?.capabilities, profile?.role) ||
+            userBusinesses.length > 0 ||
+            isAdmin),
+      ),
+    [firebaseUser, profile?.capabilities, profile?.role, userBusinesses.length, isAdmin],
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -235,6 +311,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profileLoading,
       isAdmin,
       userBusinesses,
+      activeBusinessId: activeBusiness?.businessId ?? null,
+      activeBusiness,
+      setActiveBusinessId,
+      hasProducerAccess,
       unreadNotifications,
       refreshBusinesses,
       refreshNotifications,
@@ -252,6 +332,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profileLoading,
       isAdmin,
       userBusinesses,
+      activeBusiness,
+      setActiveBusinessId,
+      hasProducerAccess,
       unreadNotifications,
       refreshBusinesses,
       refreshNotifications,

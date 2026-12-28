@@ -320,6 +320,26 @@ export async function fetchProductsByBusiness(businessId: string): Promise<Produ
   }
 }
 
+export async function fetchProductsByBusinessForOwner(
+  businessId: string,
+  ownerUid: string,
+): Promise<Product[]> {
+  if (!businessId || !ownerUid) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'products'),
+        where('businessId', '==', businessId),
+        where('ownerUid', '==', ownerUid),
+        limit(50),
+      ),
+    );
+    return snap.docs.map((d) => mapFirestoreProduct(d.id, d.data() as Record<string, unknown>));
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchAllLiveProductsForAdmin(maxItems = 80): Promise<Product[]> {
   try {
     const snap = await getDocs(

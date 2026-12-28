@@ -49,7 +49,15 @@ interface AppShellProps {
 
 export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellProps) {
   const { lang, t, toggleLang } = useLanguage();
-  const { firebaseUser, profile, isAdmin, userBusinesses, unreadNotifications } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    isAdmin,
+    userBusinesses,
+    hasProducerAccess,
+    unreadNotifications,
+  } = useAuth();
+  const canUploadListings = hasProducerAccess && userBusinesses.length > 0;
   const { mode, setMode } = useBuyMode();
   const { catalogCounts } = useCatalog();
   const { compareIds, setOpen: setCompareOpen } = useCompare();
@@ -200,14 +208,21 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
             >
               {lang === 'hi' ? 'थोक मांग (RFQ)' : 'Post RFQ'}
             </Link>
-            <Link
-              to={userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register'}
-              className="whitespace-nowrap hover:text-[#FAF7F1] transition-colors"
-            >
-              {userBusinesses.length > 0
-                ? (lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Hub')
-                : (lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business')}
-            </Link>
+            {canUploadListings ? (
+              <Link
+                to="/seller/dashboard"
+                className="whitespace-nowrap hover:text-[#FAF7F1] transition-colors"
+              >
+                {lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Hub'}
+              </Link>
+            ) : hasProducerAccess ? (
+              <Link
+                to="/business/register"
+                className="whitespace-nowrap hover:text-[#FAF7F1] transition-colors"
+              >
+                {lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business'}
+              </Link>
+            ) : null}
             {isAdmin && (
               <Link
                 to="/admin"
@@ -381,7 +396,9 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                 active: isOrder,
               },
               { to: '/orders', label: t.navMyOrders, active: isOrders },
-              { to: '/producer', label: t.navProducer, active: isProducer },
+              ...(canUploadListings
+                ? [{ to: '/producer', label: t.navProducer, active: isProducer }]
+                : []),
             ].map((item) => (
               <Link
                 key={item.to}
@@ -516,13 +533,14 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                   { to: '/orders', label: t.navMyOrders },
                   { to: '/requirements/new', label: lang === 'hi' ? 'थोक मांग (RFQ)' : 'Post Bulk Requirement' },
                   { to: '/buyer/dashboard', label: lang === 'hi' ? 'खरीदार डैशबोर्ड' : 'Buyer Dashboard' },
-                  {
-                    to: userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register',
-                    label: userBusinesses.length > 0
-                      ? (lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard')
-                      : (lang === 'hi' ? 'व्यवसाय पंजीकरण' : 'Register Business'),
-                  },
-                  { to: '/producer', label: t.navProducer },
+                  ...(canUploadListings
+                    ? [
+                        { to: '/seller/dashboard', label: lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard' },
+                        { to: '/producer', label: t.navProducer },
+                      ]
+                    : hasProducerAccess
+                      ? [{ to: '/business/register', label: lang === 'hi' ? 'व्यवसाय पंजीकरण' : 'Register Business' }]
+                      : []),
                   ...(isAdmin ? [{ to: '/admin', label: 'Admin Console' }] : []),
                   ...(firebaseUser
                     ? [{ to: '/login', label: accountLabel }]
@@ -678,12 +696,15 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
               <Link to="/orders" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
                 {t.navMyOrders}
               </Link>
-              <Link to="/producer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
-                {t.navProducer}
-              </Link>
-              <Link to="/business/register" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
-                {lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business'}
-              </Link>
+              {canUploadListings ? (
+                <Link to="/producer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                  {t.navProducer}
+                </Link>
+              ) : (
+                <Link to="/business/register" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                  {lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business'}
+                </Link>
+              )}
               <Link to="/buyer/dashboard" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
                 {lang === 'hi' ? 'खरीदार फ़ीड' : 'Buyer Feed'}
               </Link>
@@ -725,7 +746,14 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
               icon: ShoppingBag,
               active: isOrder,
             },
-            { to: '/producer', label: t.navProducer, icon: Hammer, active: isProducer },
+            canUploadListings
+              ? { to: '/producer', label: t.navProducer, icon: Hammer, active: isProducer }
+              : {
+                  to: firebaseUser ? '/buyer/dashboard' : '/login',
+                  label: firebaseUser ? (lang === 'hi' ? 'फ़ीड' : 'Feed') : accountLabel,
+                  icon: UserCircle2,
+                  active: isAccount || location.pathname.startsWith('/buyer'),
+                },
           ].map((tab) => {
             const Icon = tab.icon;
             return (
