@@ -1,6 +1,15 @@
 import type { CraftCategory, Producer, Product } from '../types/catalog';
 import type { AllocationLine, OrderProposalPlan } from '../types/assistant';
 
+const CAPACITY_STALE_DAYS = 14;
+
+function isCapacityStale(updatedAtIso?: string): boolean {
+  if (!updatedAtIso) return true;
+  const parsed = Date.parse(updatedAtIso);
+  if (Number.isNaN(parsed)) return true;
+  return Date.now() - parsed > CAPACITY_STALE_DAYS * 86_400_000;
+}
+
 export const CORE_FIRESTORE_CATEGORIES = new Set<string>([
   'brass',
   'glass',
@@ -15,9 +24,9 @@ export const CORE_FIRESTORE_DISTRICTS = new Set<string>([
   'Firozabad',
   'Saharanpur',
   'Kannauj',
-  'Jaipur',
   'Varanasi',
   'Lucknow',
+  'Bulandshahr',
   'Khurja',
 ]);
 
@@ -44,16 +53,26 @@ export interface MatchOrderInput {
   category: CraftCategory;
   quantity: number;
   budgetInr?: number;
+  strictBudget?: boolean;
   neededBy?: string;
   deliveryCity?: string;
   preferredDistrict?: string;
   productQuery?: string;
+  preferLiveOnly?: boolean;
+}
+
+export interface ExtendedAllocationLine extends AllocationLine {
+  matchReasons?: string[];
+  supplierRole?: 'producer' | 'distributor' | 'both';
+  staleCapacity?: boolean;
+  isLiveListing?: boolean;
+  moq?: number;
 }
 
 /**
  * Deterministic bulk order matcher (plain TypeScript code, never AI-invented math).
- * Filters eligible items by category, positive capacity, and leadDays <= daysLeft,
- * sorts by unit price ascending then producer rating descending, and splits cleanly.
+ * Extends matching to live approved Firestore seller records while preserving full
+ * backward compatibility with existing sample workshop behavior.
  */
 export function matchBulkOrder(
   input: MatchOrderInput,
@@ -77,24 +96,33 @@ export function matchBulkOrder(
       ? Math.round(input.budgetInr)
       : undefined;
 
-  const baseEligible = products.filter(
-    (item) =>
-      item.category === input.category &&
-      item.available > 0 &&
-      item.leadDays <= daysLeft,
-  );
+  const getAvailableQty = (item: Product): number =>
+    Math.max(0, Math.round(item.availableToPromise ?? item.available));
 
-  // Deduplicate if same name+district exists in both core & registry: prefer live/core Firestore items first
+  const baseEligible = products.filter((item) => {
+    if (item.category !== input.category) return false;
+    if (input.preferLiveOnly && item.isSampleData) return false;
+    const avail = getAvailableQty(item);
+    if (avail <= 0) return false;
+    if (item.leadDays > daysLeft) return false;
+    if (item.minimumOrderQuantity && quantity < item.minimumOrderQuantity) return false;
+    if (input.strictBudget && budgetInr) {
+      const maxUnit = budgetInr / quantity;
+      if (item.priceInr > maxUnit) return false;
+    }
+    return true;
+  });
+
+  // Sort: live verified listings preferred on tie, then lowest price, then highest rating
   const sortedByScore = (list: Product[]) =>
     [...list].sort((a, b) => {
-      if (a.priceInr !== b.priceInr) {
-        return a.priceInr - b.priceInr;
-      }
+      if (a.priceInr !== b.priceInr) return a.priceInr - b.priceInr;
+      const liveBoostA = a.isSampleData ? 1 : 0;
+      const liveBoostB = b.isSampleData ? 1 : 0;
+      if (liveBoostA !== liveBoostB) return liveBoostA - liveBoostB;
       const coreBoostA = a.isRegistryItem ? 1 : 0;
       const coreBoostB = b.isRegistryItem ? 1 : 0;
-      if (coreBoostA !== coreBoostB) {
-        return coreBoostA - coreBoostB;
-      }
+      if (coreBoostA !== coreBoostB) return coreBoostA - coreBoostB;
       const ratingA = producerById.get(a.producerId)?.rating ?? 0;
       const ratingB = producerById.get(b.producerId)?.rating ?? 0;
       return ratingB - ratingA;
@@ -106,11 +134,10 @@ export function matchBulkOrder(
   if (input.preferredDistrict) {
     const lowerDist = input.preferredDistrict.trim().toLowerCase();
     const distPool = baseEligible.filter((item) => item.district.toLowerCase() === lowerDist);
-    const distCapacity = distPool.reduce((sum, item) => sum + item.available, 0);
+    const distCapacity = distPool.reduce((sum, item) => sum + getAvailableQty(item), 0);
     if (distPool.length > 0 && distCapacity >= quantity) {
       workingPool = distPool;
     } else if (distPool.length > 0) {
-      // Keep preferred district items first, then widen if needed
       usedFallbackToCategory = distCapacity < quantity;
       workingPool = baseEligible;
     }
@@ -124,37 +151,56 @@ export function matchBulkOrder(
         const hay = `${item.name} ${item.nameHi} ${item.district}`.toLowerCase();
         return tokens.every((tok) => hay.includes(tok));
       });
-      const qCap = qPool.reduce((sum, item) => sum + item.available, 0);
-      if (qPool.length > 0 && qCap >= quantity) {
-        workingPool = qPool;
-      } else if (qPool.length > 0) {
-        // Still try specific matches even if shortfall occurs so buyer gets accurate item availability
+      if (qPool.length > 0) {
         workingPool = qPool;
       }
     }
   }
 
-  // Prefer core Firestore items first when the core pool can satisfy the entire order
-  const coreOnlyPool = workingPool.filter(
-    (item) => !item.isRegistryItem && CORE_FIRESTORE_DISTRICTS.has(item.district),
+  // Prefer live approved seller records or core Firestore items when they satisfy full qty
+  const liveOrCorePool = workingPool.filter(
+    (item) =>
+      (!item.isSampleData && item.listingStatus === 'active') ||
+      (!item.isRegistryItem && CORE_FIRESTORE_DISTRICTS.has(item.district)),
   );
-  const coreCapacity = coreOnlyPool.reduce((sum, item) => sum + item.available, 0);
+  const liveOrCoreCap = liveOrCorePool.reduce((sum, item) => sum + getAvailableQty(item), 0);
   const finalPool =
-    coreOnlyPool.length > 0 &&
-    coreCapacity >= quantity &&
-    CORE_FIRESTORE_CATEGORIES.has(input.category)
-      ? sortedByScore(coreOnlyPool)
+    liveOrCorePool.length > 0 &&
+    liveOrCoreCap >= quantity &&
+    (liveOrCorePool.some((i) => !i.isSampleData) || CORE_FIRESTORE_CATEGORIES.has(input.category))
+      ? sortedByScore(liveOrCorePool)
       : sortedByScore(workingPool);
 
   let remaining = quantity;
-  const allocations: AllocationLine[] = [];
+  const allocations: ExtendedAllocationLine[] = [];
 
   for (const item of finalPool) {
     if (remaining <= 0) break;
-    const take = Math.min(remaining, item.available);
+    const avail = getAvailableQty(item);
+    const maxCap =
+      item.maximumOrderQuantity && item.maximumOrderQuantity > 0
+        ? Math.min(avail, item.maximumOrderQuantity)
+        : avail;
+    const take = Math.min(remaining, maxCap);
     if (take <= 0) continue;
 
     const producer = producerById.get(item.producerId);
+    const reasons: string[] = [];
+    if (input.preferredDistrict && item.district.toLowerCase() === input.preferredDistrict.trim().toLowerCase()) {
+      reasons.push(`Matches preferred district (${item.district})`);
+    }
+    if (item.leadDays <= daysLeft) {
+      reasons.push(`Ready in ${item.leadDays} days`);
+    }
+    if (!item.isSampleData) {
+      reasons.push('Live seller listing');
+    } else if (item.isGiLogo) {
+      reasons.push('GI Logo tagged');
+    }
+    if (producer?.supplierRole === 'distributor') {
+      reasons.push('Distributor');
+    }
+
     allocations.push({
       productId: item.id,
       producerId: item.producerId,
@@ -167,8 +213,13 @@ export function matchBulkOrder(
       unitPriceInr: item.priceInr,
       subtotalInr: take * item.priceInr,
       leadDays: item.leadDays,
-      available: item.available,
+      available: avail,
       isRegistryItem: item.isRegistryItem,
+      matchReasons: reasons,
+      supplierRole: producer?.supplierRole ?? item.supplierRole ?? 'producer',
+      staleCapacity: isCapacityStale(item.capacityUpdatedAt),
+      isLiveListing: !item.isSampleData,
+      moq: item.minimumOrderQuantity ?? 1,
     });
     remaining -= take;
   }
@@ -181,9 +232,12 @@ export function matchBulkOrder(
   const canPersistToFirestore =
     shortfall === 0 &&
     allocations.length > 0 &&
-    CORE_FIRESTORE_CATEGORIES.has(input.category) &&
     allocations.every(
-      (line) => !line.isRegistryItem && CORE_FIRESTORE_DISTRICTS.has(line.district),
+      (line) =>
+        Boolean(line.isLiveListing) ||
+        (!line.isRegistryItem &&
+          CORE_FIRESTORE_CATEGORIES.has(input.category) &&
+          CORE_FIRESTORE_DISTRICTS.has(line.district)),
     );
 
   return {

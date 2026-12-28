@@ -228,9 +228,9 @@ export const translations: Record<Language, TranslationDict> = {
       },
       {
         kicker: 'Ceramic & Pottery Heritage',
-        title: 'Khurja, Nizamabad, Chunar & Jaipur pottery',
+        title: 'Khurja, Nizamabad & Chunar pottery',
         subtitle:
-          'Source glazed stoneware, black clay vessels, and painted quartz blue pottery directly from cluster workshops.',
+          'Source glazed stoneware, black clay vessels, and terracotta directly from Uttar Pradesh cluster workshops.',
         cta: 'Browse pottery',
         ctaTo: '/products?category=pottery',
         secondaryLabel: 'Order in bulk',
@@ -338,7 +338,7 @@ export const translations: Record<Language, TranslationDict> = {
     seedAlreadyDone: 'Core sample catalog is already saved in Firestore.',
     previewNoticeTitle: 'Full 42-district UP GI directory ready to browse',
     previewNoticeBody:
-      'All 85+ GI items are searchable now. Click "Load sample catalog" once to save the core studio dataset into Firestore.',
+      'All 82 UP GI registry entries are searchable now. Click "Load sample catalog" once to save the core studio dataset into Firestore.',
     firestoreLiveLabel: 'Live Firestore core + full 42-district UP GI registry',
     detailBackToProducts: 'Back to catalog',
     detailPriceLabel: 'Indicative price per piece',
@@ -358,7 +358,7 @@ export const translations: Record<Language, TranslationDict> = {
     detailNotFoundBody: 'This craft item could not be found in the current catalog.',
     trendingTitle: 'Trending GI Crafts & Harvests',
     trendingSubtitle:
-      'Most-explored heritage crafts and seasonal GI produce across Uttar Pradesh and Rajasthan.',
+      'Most-explored heritage crafts and seasonal GI produce across Uttar Pradesh.',
     trendingTopClustersHeading: 'Most-tagged GI districts',
     trendingPicksHeading: 'Featured trending GI picks',
     trendingVaranasiTitle: 'Varanasi leads with 23 GI tags',
@@ -441,7 +441,7 @@ export const translations: Record<Language, TranslationDict> = {
     faqItems: [
       {
         q: 'How many districts and GI products are listed?',
-        a: 'All 42 Uttar Pradesh GI districts from your list (85+ GI entries, including 23 from Varanasi) plus Jaipur studio crafts are searchable by district, category, and GI Logo.',
+        a: 'All 42 Uttar Pradesh GI districts (82 GI registry entries, including 23 from Varanasi, plus 24 core UP studio crafts) are searchable by district, category, and GI Logo.',
       },
       {
         q: 'How does bulk ordering help small village artisans?',
@@ -507,9 +507,9 @@ export const translations: Record<Language, TranslationDict> = {
       },
       {
         kicker: 'पॉटरी एवं सिरेमिक विरासत',
-        title: 'खुर्जा, निज़ामाबाद, चुनार और जयपुर पॉटरी',
+        title: 'खुर्जा, निज़ामाबाद और चुनार पॉटरी',
         subtitle:
-          'स्थानीय कार्यशालाओं से सीधे ग्लेज़्ड स्टोनवेयर, ब्लैक क्ले पॉटरी और ब्लू पॉटरी का थोक ऑर्डर करें।',
+          'उत्तर प्रदेश की स्थानीय कार्यशालाओं से सीधे ग्लेज़्ड स्टोनवेयर, ब्लैक क्ले पॉटरी और टेराकोटा का थोक ऑर्डर करें।',
         cta: 'पॉटरी देखें',
         ctaTo: '/products?category=pottery',
         secondaryLabel: 'थोक ऑर्डर करें',
@@ -617,7 +617,7 @@ export const translations: Record<Language, TranslationDict> = {
     seedAlreadyDone: 'मुख्य नमूना सूची पहले से Firestore में मौजूद है।',
     previewNoticeTitle: 'सभी 42 यूपी जिलों की GI सूची उपलब्ध है',
     previewNoticeBody:
-      'सभी 85+ GI उत्पाद अभी खोजें। मुख्य स्टूडियो डेटा को Firestore में सेव करने हेतु एक बार बटन दबाएँ।',
+      'सभी 82 यूपी GI रजिस्ट्री उत्पाद अभी खोजें। मुख्य स्टूडियो डेटा को Firestore में सेव करने हेतु एक बार बटन दबाएँ।',
     firestoreLiveLabel: 'लाइव Firestore + सभी 42 यूपी जिलों की GI सूची',
     detailBackToProducts: 'सूची पर वापस जाएँ',
     detailPriceLabel: 'अनुमानित कीमत (प्रति नग)',
@@ -637,7 +637,7 @@ export const translations: Record<Language, TranslationDict> = {
     detailNotFoundBody: 'यह शिल्प उत्पाद वर्तमान सूची में उपलब्ध नहीं है।',
     trendingTitle: 'ट्रेंडिंग GI शिल्प एवं उपज',
     trendingSubtitle:
-      'उत्तर प्रदेश और राजस्थान के सबसे लोकप्रिय विरासत शिल्प और मौसमी GI उत्पाद।',
+      'उत्तर प्रदेश के सबसे लोकप्रिय विरासत शिल्प और मौसमी GI उत्पाद।',
     trendingTopClustersHeading: 'सबसे अधिक GI टैग वाले जिले',
     trendingPicksHeading: 'प्रमुख ट्रेंडिंग GI चयन',
     trendingVaranasiTitle: 'वाराणसी में सबसे अधिक 23 GI टैग',
@@ -720,7 +720,7 @@ export const translations: Record<Language, TranslationDict> = {
     faqItems: [
       {
         q: 'कुल कितने जिले और GI उत्पाद उपलब्ध हैं?',
-        a: 'आपकी सूची के सभी 42 उत्तर प्रदेश GI जिले (85+ GI उत्पाद, वाराणसी के 23 सहित) और जयपुर के शिल्प जिला, श्रेणी और GI लोगो के अनुसार खोजे जा सकते हैं।',
+        a: 'सभी 42 उत्तर प्रदेश GI जिले (82 GI रजिस्ट्री प्रविष्टियाँ, वाराणसी के 23 सहित, और 24 मुख्य यूपी स्टूडियो शिल्प) जिला, श्रेणी और GI लोगो के अनुसार खोजे जा सकते हैं।',
       },
       {
         q: 'थोक ऑर्डर गांव के छोटे कारीगरों की मदद कैसे करता है?',
@@ -741,3 +741,8 @@ export const translations: Record<Language, TranslationDict> = {
 export function getDistrictLabel(district: string, lang: Language, map: Record<string, string>): string {
   return lang === 'hi' ? (map[district] ?? district) : district;
 }
+
+export function getCategoryLabel(category: CraftCategory, lang: Language): string {
+  return translations[lang].categories[category] ?? category;
+}
+

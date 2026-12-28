@@ -161,8 +161,8 @@ export function OrderPage() {
     if (!plan.canPersistToFirestore) {
       setSubmitError(
         lang === 'hi'
-          ? 'इस ऑर्डर में क्षेत्रीय डायरेक्टरी उत्पाद हैं जो अभी लाइव Firestore सीड में सेव नहीं हैं। आप मुरादाबाद, फिरोज़ाबाद, सहारनपुर, कन्नौज, जयपुर, वाराणसी, लखनऊ या खुर्जा के मुख्य शिल्प ऑर्डर कर सकते हैं।'
-          : 'This split includes regional directory entries not yet stored in the live Firestore seed. Try core crafts from Moradabad, Firozabad, Saharanpur, Kannauj, Jaipur, Varanasi, Lucknow, or Khurja.',
+          ? 'इस ऑर्डर में क्षेत्रीय डायरेक्टरी उत्पाद हैं जो अभी लाइव Firestore सीड में सेव नहीं हैं। आप मुरादाबाद, फिरोज़ाबाद, सहारनपुर, कन्नौज, वाराणसी, लखनऊ या बुलंदशहर (खुर्जा) के मुख्य शिल्प ऑर्डर कर सकते हैं।'
+          : 'This split includes regional directory entries not yet stored in the live Firestore seed. Try core crafts from Moradabad, Firozabad, Saharanpur, Kannauj, Varanasi, Lucknow, or Bulandshahr (Khurja).',
       );
       return;
     }
@@ -560,8 +560,8 @@ export function OrderPage() {
                 {!plan.canPersistToFirestore && plan.shortfall === 0 && (
                   <p className="text-xs text-[#635A50] leading-relaxed">
                     {lang === 'hi'
-                      ? 'नोट: इस विभाजन में क्षेत्रीय डायरेक्टरी प्रविष्टियाँ हैं जिन्हें अभी लाइव Firestore सीड में नहीं जोड़ा गया है। पूर्ण डेटाबेस सेविंग के लिए मुरादाबाद, फिरोज़ाबाद, सहारनपुर, कन्नौज, जयपुर, वाराणसी, लखनऊ या खुर्जा के मुख्य शिल्प चुनें।'
-                      : 'Note: This split includes regional GI directory entries not yet seeded into Firestore. Use core cluster crafts (Moradabad, Firozabad, Saharanpur, Kannauj, Jaipur, Varanasi, Lucknow, Khurja) to save directly to Firestore.'}
+                      ? 'नोट: इस विभाजन में क्षेत्रीय डायरेक्टरी प्रविष्टियाँ हैं जिन्हें अभी लाइव Firestore सीड में नहीं जोड़ा गया है। पूर्ण डेटाबेस सेविंग के लिए मुरादाबाद, फिरोज़ाबाद, सहारनपुर, कन्नौज, वाराणसी, लखनऊ या बुलंदशहर (खुर्जा) के मुख्य शिल्प चुनें।'
+                      : 'Note: This split includes regional GI directory entries not yet seeded into Firestore. Use core cluster crafts (Moradabad, Firozabad, Saharanpur, Kannauj, Varanasi, Lucknow, Bulandshahr / Khurja) to save directly to Firestore.'}
                   </p>
                 )}
 

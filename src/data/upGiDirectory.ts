@@ -40,12 +40,10 @@ export const DISTRICT_HINDI_MAP: Record<string, string> = {
   Gorakhpur: 'गोरखपुर',
   Hapur: 'हापुड़',
   Hathras: 'हाथरस',
-  Jaipur: 'जयपुर',
   Jalaun: 'जालौन',
   Jaunpur: 'जौनपुर',
   Kannauj: 'कन्नौज',
   'Kanpur Nagar': 'कानपुर नगर',
-  Khurja: 'खुर्जा',
   'Lakhimpur Kheri': 'लखीमपुर खीरी',
   Lucknow: 'लखनऊ',
   Mahoba: 'महोबा',
@@ -1111,12 +1109,21 @@ export const UP_GI_ENTRIES: GiEntrySpec[] = [
 ];
 
 export const ALL_DISTRICTS: string[] = Array.from(
-  new Set([
-    ...UP_GI_ENTRIES.map((entry) => entry.district),
-    'Jaipur',
-    'Khurja',
-  ]),
+  new Set(UP_GI_ENTRIES.map((entry) => entry.district)),
 ).sort((a, b) => a.localeCompare(b));
+
+export const UP_DISTRICT_SET: ReadonlySet<string> = new Set(ALL_DISTRICTS);
+
+/**
+ * Normalizes a district label to one of the 42 canonical UP GI districts.
+ * Returns null for any non-Uttar Pradesh district (e.g. legacy seeded entries).
+ */
+export function normalizeUpDistrict(district: string | null | undefined): string | null {
+  const trimmed = (district ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase() === 'khurja') return 'Bulandshahr';
+  return UP_DISTRICT_SET.has(trimmed) ? trimmed : null;
+}
 
 export function getDistrictCountMap(): Map<string, number> {
   const counts = new Map<string, number>();

@@ -6,6 +6,7 @@ import {
   Hammer,
   Home,
   Languages,
+  Layers,
   Menu,
   Mic,
   MicOff,
@@ -21,6 +22,7 @@ import { useBuyMode } from '../context/BuyModeContext';
 import { useCatalog } from '../context/CatalogContext';
 import { useCompare } from '../context/CompareContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useMultiSupplierCart } from '../context/MultiSupplierCartContext';
 import { Link, useRouter } from '../lib/router';
 import { BrandLogo, BrandLogoMark } from './BrandLogo';
 import { CompareBar } from './CompareBar';
@@ -45,10 +47,11 @@ interface AppShellProps {
 
 export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellProps) {
   const { lang, t, toggleLang } = useLanguage();
-  const { firebaseUser, profile } = useAuth();
+  const { firebaseUser, profile, isAdmin, userBusinesses, unreadNotifications } = useAuth();
   const { mode, setMode } = useBuyMode();
   const { catalogCounts } = useCatalog();
   const { compareIds, setOpen: setCompareOpen } = useCompare();
+  const { summary: draftSummary, setOpen: setDraftOpen } = useMultiSupplierCart();
   const { location, searchParams, navigate } = useRouter();
   const [searchValue, setSearchValue] = useState(searchParams.get('q') ?? '');
   const [listening, setListening] = useState(false);
@@ -147,7 +150,7 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
   const isOrders = location.pathname.startsWith('/orders') || location.pathname.startsWith('/order/');
   const isProducer = location.pathname.startsWith('/producer');
   const isAccount =
-    location.pathname === '/login' ||
+    location.pathname.startsWith('/login') ||
     location.pathname === '/auth' ||
     location.pathname === '/account';
 
@@ -158,6 +161,7 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
   const totalProducts = catalogCounts.totalProducts;
   const totalDistricts = catalogCounts.byDistrict.size;
   const compareCount = compareIds.length;
+  const draftCount = draftSummary.lineCount;
   const giLogoActive = searchParams.get('logo') === '1';
 
   return (
@@ -185,6 +189,31 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
             >
               {lang === 'hi' ? 'केवल GI लोगो' : 'GI Logo filter'}
             </Link>
+            <span aria-hidden="true" className="text-[#FAF7F1]/25">
+              |
+            </span>
+            <Link
+              to="/requirements/new"
+              className="whitespace-nowrap hover:text-[#FAF7F1] transition-colors"
+            >
+              {lang === 'hi' ? 'थोक मांग (RFQ)' : 'Post RFQ'}
+            </Link>
+            <Link
+              to={userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register'}
+              className="whitespace-nowrap hover:text-[#FAF7F1] transition-colors"
+            >
+              {userBusinesses.length > 0
+                ? (lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Hub')
+                : (lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business')}
+            </Link>
+            {isAdmin && (
+              <Link
+                to="/admin"
+                className="whitespace-nowrap text-[#E09F24] hover:text-[#FAF7F1] font-semibold transition-colors"
+              >
+                Admin
+              </Link>
+            )}
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
@@ -219,6 +248,17 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                 {lang === 'hi' ? 'थोक 10+' : 'Bulk 10+'}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setDraftOpen(true)}
+              className={`inline-flex items-center gap-1.5 font-medium whitespace-nowrap cursor-pointer transition-colors tabular-nums ${
+                draftCount > 0 ? 'text-[#E09F24] hover:text-[#FAF7F1]' : 'text-[#FAF7F1]/75 hover:text-[#FAF7F1]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{lang === 'hi' ? `ड्राफ्ट (${draftCount})` : `Draft (${draftCount})`}</span>
+            </button>
 
             {compareCount > 0 ? (
               <button
@@ -378,6 +418,14 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
             >
               <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline max-w-[80px] truncate">{accountLabel}</span>
+              {unreadNotifications > 0 && (
+                <span
+                  aria-label={`${unreadNotifications} unread notifications`}
+                  className="text-[10px] font-bold px-1 rounded-xs bg-[#E09F24] text-[#1F1B18] tabular-nums"
+                >
+                  {unreadNotifications}
+                </span>
+              )}
             </Link>
 
             <button
@@ -463,8 +511,22 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                     label: t.navOrder,
                   },
                   { to: '/orders', label: t.navMyOrders },
+                  { to: '/requirements/new', label: lang === 'hi' ? 'थोक मांग (RFQ)' : 'Post Bulk Requirement' },
+                  { to: '/buyer/dashboard', label: lang === 'hi' ? 'खरीदार डैशबोर्ड' : 'Buyer Dashboard' },
+                  {
+                    to: userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register',
+                    label: userBusinesses.length > 0
+                      ? (lang === 'hi' ? 'विक्रेता डैशबोर्ड' : 'Seller Dashboard')
+                      : (lang === 'hi' ? 'व्यवसाय पंजीकरण' : 'Register Business'),
+                  },
                   { to: '/producer', label: t.navProducer },
-                  { to: '/login', label: accountLabel },
+                  ...(isAdmin ? [{ to: '/admin', label: 'Admin Console' }] : []),
+                  ...(firebaseUser
+                    ? [{ to: '/login', label: accountLabel }]
+                    : [
+                        { to: '/login/buyer', label: lang === 'hi' ? 'खरीदार लॉगिन' : 'Buyer Sign In' },
+                        { to: '/login/producer', label: lang === 'hi' ? 'निर्माता / विक्रेता लॉगिन' : 'Producer Sign In' },
+                      ]),
                 ].map((item) => (
                   <Link
                     key={item.to}
@@ -476,6 +538,23 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                   </Link>
                 ))}
               </nav>
+
+              {/* Multi-Supplier Draft Shortcut */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setDraftOpen(true);
+                }}
+                className="w-full min-h-[48px] px-4 bg-[#1E2852] text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 rounded-sm cursor-pointer tabular-nums"
+              >
+                <Layers className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {lang === 'hi'
+                    ? `बहु-आपूर्तिकर्ता ड्राफ्ट (${draftCount})`
+                    : `Multi-Supplier Draft (${draftCount})`}
+                </span>
+              </button>
 
               {/* Live Compare Shortcut */}
               <button
@@ -597,8 +676,17 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
               <Link to="/producer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
                 {t.navProducer}
               </Link>
-              <Link to="/login" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
-                {t.navAccount}
+              <Link to="/business/register" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                {lang === 'hi' ? 'व्यवसाय जोड़ें' : 'Register Business'}
+              </Link>
+              <Link to="/buyer/dashboard" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                {lang === 'hi' ? 'खरीदार फ़ीड' : 'Buyer Feed'}
+              </Link>
+              <Link to="/login/buyer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                {lang === 'hi' ? 'खरीदार लॉगिन' : 'Buyer Login'}
+              </Link>
+              <Link to="/login/producer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
+                {lang === 'hi' ? 'निर्माता लॉगिन' : 'Producer Login'}
               </Link>
             </nav>
           </div>

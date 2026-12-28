@@ -1,7 +1,9 @@
-import { Bookmark, Scale } from 'lucide-react';
+import { Bookmark, Layers, Scale } from 'lucide-react';
 import { useBuyMode } from '../context/BuyModeContext';
+import { useCatalog } from '../context/CatalogContext';
 import { useCompare } from '../context/CompareContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useMultiSupplierCart } from '../context/MultiSupplierCartContext';
 import { useSaved } from '../context/SavedContext';
 import { DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import { formatInr, formatNumber, interpolate } from '../lib/format';
@@ -18,13 +20,17 @@ interface ProductCardProps {
 export function ProductCard({ product, priority = false }: ProductCardProps) {
   const { lang, t } = useLanguage();
   const { mode } = useBuyMode();
+  const { producerById } = useCatalog();
   const { isSelected, toggleItem } = useCompare();
   const { isSaved, toggleSaved } = useSaved();
+  const { addProduct, hasProduct } = useMultiSupplierCart();
 
   const displayName = lang === 'hi' ? product.nameHi : product.name;
   const districtLabel = getDistrictLabel(product.district, lang, DISTRICT_HINDI_MAP);
   const compared = isSelected(product.id);
   const saved = isSaved(product.id);
+  const inDraft = hasProduct(product.id);
+  const producer = producerById.get(product.producerId);
   const splitReady = product.available >= 10;
   const detailHref = `/products/${encodeURIComponent(product.id)}`;
   const quickOrderHref = `/order?category=${encodeURIComponent(product.category)}&product=${encodeURIComponent(product.id)}&mode=${mode}`;
@@ -131,9 +137,26 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
             </span>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => addProduct(product, producer, mode === 'bulk' ? Math.max(10, product.minimumOrderQuantity ?? 10) : 1)}
+                aria-label={lang === 'hi' ? 'ड्राफ्ट में जोड़ें' : 'Add to multi-supplier draft'}
+                className={`min-h-[36px] px-1.5 text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
+                  inDraft
+                    ? 'text-[#9E4B32] font-semibold'
+                    : 'text-[#1E2852] hover:text-[#9E4B32]'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {inDraft
+                    ? (lang === 'hi' ? 'ड्राफ्ट में' : 'In Draft')
+                    : (lang === 'hi' ? '+ ड्राफ्ट' : '+ Draft')}
+                </span>
+              </button>
               <Link
                 to={quickOrderHref}
-                className="min-h-[36px] px-2 text-xs font-medium text-[#1E2852] hover:text-[#9E4B32] inline-flex items-center transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852]"
+                className="min-h-[36px] px-1.5 text-xs font-medium text-[#1E2852] hover:text-[#9E4B32] inline-flex items-center transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852]"
               >
                 {mode === 'bulk'
                   ? lang === 'hi'
@@ -156,14 +179,14 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
                       ? 'तुलना में जोड़ें'
                       : 'Add to compare'
                 }
-                className={`min-h-[36px] px-2 text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
+                className={`min-h-[36px] px-1.5 text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
                   compared
                     ? 'text-[#FAF7F1] bg-[#1E2852] rounded-sm'
                     : 'text-[#635A50] hover:text-[#1E2852]'
                 }`}
               >
                 <Scale className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">
+                <span className="sr-only sm:not-sr-only">
                   {compared
                     ? lang === 'hi'
                       ? 'जुड़ा'

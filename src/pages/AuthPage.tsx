@@ -1,21 +1,26 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import {
-  Eye,
-  EyeOff,
-  Loader2,
-  LogOut,
-  MailCheck,
-  ShieldCheck,
-  UserCircle2,
-} from 'lucide-react';
+import { ArrowRight, Building2, Eye, EyeOff, Loader2, LogOut, MailCheck, ShieldCheck, ShoppingBag, UserCircle2 } from 'lucide-react';
 import { StatusText } from '../components/StatusText';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { ALL_DISTRICTS, DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import { formatShortDate } from '../lib/format';
 import { getDistrictLabel } from '../lib/i18n';
-import { Link } from '../lib/router';
+import { Link, useRouter } from '../lib/router';
 import type { UserRole } from '../types/catalog';
+import type { AccountCapability } from '../types/marketplace';
+
+const CAPABILITY_OPTIONS: Array<{ id: AccountCapability; en: string; hi: string }> = [
+  { id: 'consumer', en: 'Individual Buyer', hi: 'व्यक्तिगत खरीदार' },
+  { id: 'business_buyer', en: 'Business / Bulk Buyer', hi: 'थोक / व्यावसायिक खरीदार' },
+  { id: 'artisan', en: 'Artisan / Maker', hi: 'कारीगर' },
+  { id: 'manufacturer', en: 'Manufacturer', hi: 'निर्माता' },
+  { id: 'wholesaler', en: 'Wholesaler', hi: 'थोक व्यापारी' },
+  { id: 'distributor', en: 'Distributor', hi: 'वितरक' },
+  { id: 'retailer', en: 'Retailer', hi: 'खुदरा विक्रेता' },
+  { id: 'cooperative', en: 'Cooperative / SHG', hi: 'सहकारी समिति / SHG' },
+  { id: 'exporter', en: 'Exporter', hi: 'निर्यातक' },
+];
 
 function formatAuthError(err: unknown, fallback: string, emailDisabledHint: string): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -43,13 +48,21 @@ function formatAuthError(err: unknown, fallback: string, emailDisabledHint: stri
   return fallback || raw;
 }
 
-export function AuthPage() {
+export interface AuthPageProps {
+  modeRoute?: 'chooser' | 'buyer' | 'producer';
+}
+
+export function AuthPage({ modeRoute = 'chooser' }: AuthPageProps) {
   const { lang, t } = useLanguage();
+  const { navigate } = useRouter();
   const {
     authReady,
     firebaseUser,
     profile,
     profileLoading,
+    isAdmin,
+    userBusinesses,
+    unreadNotifications,
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
@@ -63,22 +76,68 @@ export function AuthPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [role, setRole] = useState<UserRole>('buyer');
+  const [role, setRole] = useState<UserRole>(modeRoute === 'producer' ? 'artisan' : 'buyer');
+  const [capabilities, setCapabilities] = useState<AccountCapability[]>(
+    modeRoute === 'producer' ? ['artisan'] : ['consumer'],
+  );
   const [district, setDistrict] = useState<string>('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (modeRoute === 'producer') {
+      setRole('artisan');
+      setCapabilities((prev) =>
+        prev.some((c) => ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'exporter'].includes(c))
+          ? prev
+          : ['artisan'],
+      );
+    } else if (modeRoute === 'buyer') {
+      setRole('buyer');
+      setCapabilities((prev) =>
+        prev.some((c) => ['consumer', 'business_buyer'].includes(c)) ? prev : ['consumer'],
+      );
+    }
+  }, [modeRoute]);
+
+  const redirectAfterLogin = () => {
+    if (modeRoute === 'buyer') {
+      navigate('/buyer/dashboard');
+    } else if (modeRoute === 'producer') {
+      navigate('/seller/dashboard');
+    }
+  };
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
   // Editable signed-in profile state
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('buyer');
+  const [editCapabilities, setEditCapabilities] = useState<AccountCapability[]>(['consumer']);
+  const [editPhone, setEditPhone] = useState('');
   const [editDistrict, setEditDistrict] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const toggleCapability = (cap: AccountCapability, target: 'signup' | 'edit') => {
+    const updater = (prev: AccountCapability[]) =>
+      prev.includes(cap)
+        ? prev.length > 1
+          ? prev.filter((c) => c !== cap)
+          : prev
+        : [...prev, cap];
+    if (target === 'signup') setCapabilities(updater);
+    else setEditCapabilities(updater);
+  };
 
   useEffect(() => {
     if (profile) {
       setEditName(profile.displayName);
       setEditRole(profile.role);
+      setEditCapabilities(
+        profile.capabilities && profile.capabilities.length > 0
+          ? profile.capabilities
+          : [profile.role === 'artisan' ? 'artisan' : 'consumer'],
+      );
+      setEditPhone(profile.phone ?? '');
       setEditDistrict(profile.district ?? '');
     }
   }, [profile]);
@@ -89,6 +148,7 @@ export function AuthPage() {
     setNoticeMsg(null);
     try {
       await signInWithGoogle(lang);
+      redirectAfterLogin();
     } catch (err) {
       setErrorMsg(formatAuthError(err, 'Google sign-in failed.', t.authEmailDisabledHint));
     } finally {
@@ -119,16 +179,23 @@ export function AuthPage() {
       if (mode === 'signin') {
         await signInWithEmail(email, password, lang);
       } else {
+        const derivedRole: UserRole = capabilities.some((c) =>
+          ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'exporter'].includes(c),
+        )
+          ? 'artisan'
+          : role;
         await signUpWithEmail({
           name,
           email,
           password,
-          role,
+          role: derivedRole,
+          capabilities,
           district,
           preferredLang: lang,
         });
       }
       setPassword('');
+      redirectAfterLogin();
     } catch (err) {
       setErrorMsg(formatAuthError(err, 'Sign-in failed.', t.authEmailDisabledHint));
     } finally {
@@ -146,6 +213,8 @@ export function AuthPage() {
       await saveProfile({
         displayName: editName,
         role: editRole,
+        capabilities: editCapabilities,
+        phone: editPhone.trim() || undefined,
         district: editDistrict,
         preferredLang: lang,
       });
@@ -320,6 +389,81 @@ export function AuthPage() {
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="profile-phone" className="block text-sm font-semibold text-[#1F1B18] mb-1.5">
+                  {lang === 'hi' ? 'फ़ोन नंबर (निजी, वैकल्पिक)' : 'Phone (private, optional)'}
+                </label>
+                <input
+                  id="profile-phone"
+                  type="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+91 ..."
+                  className="w-full min-h-[48px] px-3.5 rounded-sm border border-[#DDD2C0] bg-[#FAF7F1] text-[#1F1B18] focus:outline-2 focus:outline-[#1E2852]"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-sm font-semibold text-[#1F1B18]">
+                  {lang === 'hi' ? 'खाता भूमिकाएँ (एक या अधिक चुनें)' : 'Account Capabilities (select one or more)'}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {CAPABILITY_OPTIONS.map((opt) => {
+                    const active = editCapabilities.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => toggleCapability(opt.id, 'edit')}
+                        className={`min-h-[40px] px-3 text-xs font-medium border rounded-sm cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#1E2852] text-[#FAF7F1] border-[#1E2852]'
+                            : 'bg-[#F6F1E7] text-[#1F1B18] border-[#DDD2C0] hover:border-[#1E2852]'
+                        }`}
+                      >
+                        {lang === 'hi' ? opt.hi : opt.en}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-[#635A50]">
+                  {lang === 'hi'
+                    ? 'व्यवसाय सत्यापन के लिए पंजीकरण पूरा करें। एडमिन अधिकार स्वयं नहीं चुने जा सकते।'
+                    : 'Business verification happens via Business Registration. Admin privileges cannot be self-assigned.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#ECE4D6]">
+                <Link
+                  to="/buyer/dashboard"
+                  className="min-h-[44px] px-4 border border-[#DDD2C0] hover:border-[#1E2852] bg-[#F6F1E7] text-sm font-medium text-[#1F1B18] inline-flex items-center justify-between rounded-sm"
+                >
+                  <span>{lang === 'hi' ? 'खरीदार / RFQ डैशबोर्ड' : 'Buyer & RFQ Dashboard'}</span>
+                  {unreadNotifications > 0 && (
+                    <span className="text-xs font-semibold text-[#9E4B32] tabular-nums">({unreadNotifications})</span>
+                  )}
+                </Link>
+                <Link
+                  to={userBusinesses.length > 0 ? '/seller/dashboard' : '/business/register'}
+                  className="min-h-[44px] px-4 border border-[#DDD2C0] hover:border-[#1E2852] bg-[#F6F1E7] text-sm font-medium text-[#1F1B18] inline-flex items-center justify-between rounded-sm"
+                >
+                  <span>
+                    {userBusinesses.length > 0
+                      ? (lang === 'hi' ? 'व्यवसाय / विक्रेता डैशबोर्ड' : 'Business Dashboard')
+                      : (lang === 'hi' ? 'व्यवसाय पंजीकृत करें' : 'Register Business')}
+                  </span>
+                </Link>
+                {isAdmin && (
+                  <Link
+                    to="/admin"
+                    className="sm:col-span-2 min-h-[44px] px-4 bg-[#1E2852] text-[#FAF7F1] text-sm font-semibold inline-flex items-center justify-center rounded-sm"
+                  >
+                    {lang === 'hi' ? 'एडमिन समीक्षा कंसोल (/admin)' : 'Open Admin Review Console (/admin)'}
+                  </Link>
+                )}
+              </div>
+
               {errorMsg && <StatusText tone="error" label={errorMsg} className="break-words" />}
               {noticeMsg && <StatusText tone="success" label={noticeMsg} />}
 
@@ -346,15 +490,112 @@ export function AuthPage() {
     );
   }
 
-  // Signed-out Login / Create Account View
+  // Signed-out Role Switcher (/login)
+  if (modeRoute === 'chooser') {
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 space-y-6">
+        <div className="space-y-2 text-center max-w-2xl mx-auto">
+          <p className="text-[11px] uppercase tracking-[0.16em] text-[#9E4B32] font-semibold">
+            {lang === 'hi' ? 'अपनी भूमिका चुनें' : 'Choose Your Workspace'}
+          </p>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1F1B18] leading-tight">
+            {lang === 'hi' ? 'KalaSanskritiBazar में साइन इन करें' : 'Sign in to KalaSanskritiBazar'}
+          </h1>
+          <p className="text-sm sm:text-[15px] text-[#635A50]">
+            {lang === 'hi'
+              ? 'खरीदारों और उत्पादकों/व्यवसायों के लिए अलग-अलग समर्पित कार्यक्षेत्र। एडमिन अधिकार स्वयं नहीं चुने जा सकते।'
+              : 'Dedicated experiences for UP craft buyers and verified workshops/businesses. Admin privileges cannot be self-assigned.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <Link
+            to="/login/buyer"
+            className="group bg-[#FAF7F1] border border-[#DDD2C0] hover:border-[#1E2852] p-6 sm:p-8 flex flex-col justify-between gap-6 transition-colors"
+          >
+            <div className="space-y-3">
+              <div className="w-12 h-12 bg-[#ECE4D6] flex items-center justify-center">
+                <ShoppingBag className="w-6 h-6 text-[#1E2852]" aria-hidden="true" />
+              </div>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#1F1B18]">
+                {lang === 'hi' ? 'खरीदार लॉगिन' : 'Buyer Sign In'}
+              </h2>
+              <p className="text-sm text-[#635A50] leading-relaxed">
+                {lang === 'hi'
+                  ? 'UP के 42 GI जिलों की फ़ीड देखें, उत्पाद सहेजें, तुलना करें, और एक या कई कार्यशालाओं से संयुक्त थोक/फुटकर ऑर्डर (RFQ) बनाएं।'
+                  : 'Explore the UP craft feed & workshop updates, save shortlists, compare up to 3 items, and build multi-supplier retail or bulk RFQs.'}
+              </p>
+            </div>
+            <span className="min-h-[48px] px-5 bg-[#1E2852] group-hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-semibold inline-flex items-center justify-between rounded-sm transition-colors">
+              <span>{lang === 'hi' ? 'खरीदार पोर्टल खोलें' : 'Continue as Buyer'}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </span>
+          </Link>
+
+          <Link
+            to="/login/producer"
+            className="group bg-[#FAF7F1] border border-[#DDD2C0] hover:border-[#9E4B32] p-6 sm:p-8 flex flex-col justify-between gap-6 transition-colors"
+          >
+            <div className="space-y-3">
+              <div className="w-12 h-12 bg-[#ECE4D6] flex items-center justify-center">
+                <Building2 className="w-6 h-6 text-[#9E4B32]" aria-hidden="true" />
+              </div>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#1F1B18]">
+                {lang === 'hi' ? 'उत्पादक / व्यवसाय लॉगिन' : 'Producer & Business Sign In'}
+              </h2>
+              <p className="text-sm text-[#635A50] leading-relaxed">
+                {lang === 'hi'
+                  ? 'कारीगर, निर्माता, थोक व्यापारी, वितरक या सहकारी समिति: अपना सार्वजनिक प्रोफ़ाइल, लाइव उत्पाद, ATP क्षमता, कार्यशाला पोस्ट और RFQ कोटेशन प्रबंधित करें।'
+                  : 'Artisans, manufacturers, wholesalers, distributors, retailers & cooperatives: manage your storefront, live listings, ATP capacity, workshop posts, and RFQ quotes.'}
+              </p>
+            </div>
+            <span className="min-h-[48px] px-5 bg-[#9E4B32] group-hover:bg-[#823C27] text-[#FAF7F1] text-sm font-semibold inline-flex items-center justify-between rounded-sm transition-colors">
+              <span>{lang === 'hi' ? 'व्यवसाय पोर्टल खोलें' : 'Continue as Producer / Business'}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // Signed-out Role-Specific Login / Create Account View (/login/buyer or /login/producer)
   return (
-    <div className="max-w-md mx-auto px-4 sm:px-6 pt-6 sm:pt-10">
+    <div className="max-w-md mx-auto px-4 sm:px-6 pt-6 sm:pt-10 space-y-4">
+      <div className="flex items-center justify-between text-xs">
+        <Link to="/login" className="text-[#635A50] hover:text-[#1E2852] underline">
+          ← {lang === 'hi' ? 'भूमिका बदलें' : 'Switch role'}
+        </Link>
+        <Link
+          to={modeRoute === 'buyer' ? '/login/producer' : '/login/buyer'}
+          className="text-[#1E2852] font-semibold hover:underline"
+        >
+          {modeRoute === 'buyer'
+            ? (lang === 'hi' ? 'उत्पादक लॉगिन →' : 'Producer login →')
+            : (lang === 'hi' ? 'खरीदार लॉगिन →' : 'Buyer login →')}
+        </Link>
+      </div>
       <div className="bg-[#FAF7F1] border border-[#DDD2C0] rounded-sm p-6 sm:p-8 space-y-5">
         <div className="space-y-1.5">
+          <p className="text-[11px] uppercase tracking-[0.14em] text-[#9E4B32] font-semibold">
+            {modeRoute === 'producer'
+              ? (lang === 'hi' ? 'उत्पादक एवं व्यवसाय पोर्टल' : 'Producer & Business Portal')
+              : (lang === 'hi' ? 'खरीदार पोर्टल' : 'Buyer Portal')}
+          </p>
           <h1 className="font-display text-3xl font-semibold text-[#1F1B18] leading-tight [text-wrap:balance]">
-            {t.authTitle}
+            {modeRoute === 'producer'
+              ? (lang === 'hi' ? 'अपनी कार्यशाला से जुड़ें' : 'Sign in to Your Workshop')
+              : (lang === 'hi' ? 'खरीदार खाते में साइन इन करें' : 'Sign in as a Buyer')}
           </h1>
-          <p className="text-sm sm:text-[15px] text-[#635A50] leading-relaxed">{t.authSubtitle}</p>
+          <p className="text-sm sm:text-[15px] text-[#635A50] leading-relaxed">
+            {modeRoute === 'producer'
+              ? (lang === 'hi'
+                ? 'साइन इन के बाद आप सीधे /seller/dashboard पर पहुँचेंगे।'
+                : 'After sign-in, you will go directly to /seller/dashboard to manage your business profile, listings, and posts.')
+              : (lang === 'hi'
+                ? 'साइन इन के बाद आप सीधे /buyer/dashboard (फ़ीड और बहु-आपूर्तिकर्ता ड्राफ्ट) पर पहुँचेंगे।'
+                : 'After sign-in, you will go directly to /buyer/dashboard to browse the UP craft feed and build multi-supplier orders.')}
+          </p>
         </div>
 
         {/* Mode Switcher */}
@@ -443,34 +684,42 @@ export function AuthPage() {
                 />
               </div>
 
-              <div>
-                <span className="block text-sm font-semibold text-[#1F1B18] mb-1.5">
-                  {t.authRoleLabel}
+              <div className="space-y-2">
+                <span className="block text-sm font-semibold text-[#1F1B18]">
+                  {lang === 'hi' ? 'आप किस रूप में जुड़ना चाहते हैं? (एक या अधिक)' : 'How will you use KalaSanskritiBazar? (select one or more)'}
                 </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRole('buyer')}
-                    className={`min-h-[48px] px-3 rounded-sm border text-sm font-semibold cursor-pointer transition-colors ${
-                      role === 'buyer'
-                        ? 'bg-[#1E2852] text-white border-[#1E2852]'
-                        : 'bg-[#FAF7F1] text-[#1F1B18] border-[#DDD2C0] hover:border-[#1E2852]'
-                    }`}
-                  >
-                    {t.authRoleBuyer}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRole('artisan')}
-                    className={`min-h-[48px] px-3 rounded-sm border text-sm font-semibold cursor-pointer transition-colors ${
-                      role === 'artisan'
-                        ? 'bg-[#1E2852] text-white border-[#1E2852]'
-                        : 'bg-[#FAF7F1] text-[#1F1B18] border-[#DDD2C0] hover:border-[#1E2852]'
-                    }`}
-                  >
-                    {t.authRoleArtisan}
-                  </button>
+                <div className="flex flex-wrap gap-1.5">
+                  {CAPABILITY_OPTIONS.map((opt) => {
+                    const active = capabilities.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          toggleCapability(opt.id, 'signup');
+                          setRole(
+                            ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'exporter'].includes(opt.id)
+                              ? 'artisan'
+                              : role,
+                          );
+                        }}
+                        className={`min-h-[40px] px-2.5 text-xs font-medium border rounded-sm cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#1E2852] text-[#FAF7F1] border-[#1E2852]'
+                            : 'bg-[#FAF7F1] text-[#1F1B18] border-[#DDD2C0] hover:border-[#1E2852]'
+                        }`}
+                      >
+                        {lang === 'hi' ? opt.hi : opt.en}
+                      </button>
+                    );
+                  })}
                 </div>
+                <p className="text-[11px] text-[#635A50]">
+                  {lang === 'hi'
+                    ? 'व्यवसाय प्रोफ़ाइल और सत्यापन साइन-इन के बाद /business/register पर पूरा करें।'
+                    : 'Business verification happens after sign-in at /business/register. Admin access cannot be self-selected.'}
+                </p>
               </div>
 
               <div>

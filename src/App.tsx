@@ -1,20 +1,28 @@
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MultiSupplierDraftPanel } from './components/MultiSupplierDraftPanel';
 import { AuthProvider } from './context/AuthContext';
 import { BuyModeProvider } from './context/BuyModeContext';
 import { CatalogProvider } from './context/CatalogContext';
 import { CompareProvider } from './context/CompareContext';
 import { LanguageProvider } from './context/LanguageContext';
+import { MultiSupplierCartProvider } from './context/MultiSupplierCartContext';
 import { SavedProvider } from './context/SavedContext';
 import { RouterProvider, useRouter } from './lib/router';
+import { AdminPage } from './pages/AdminPage';
 import { AuthPage } from './pages/AuthPage';
 import { BatchRecordPage } from './pages/BatchRecordPage';
+import { BusinessProfilePage } from './pages/BusinessProfilePage';
+import { BusinessRegisterPage } from './pages/BusinessRegisterPage';
+import { BuyerDashboardPage } from './pages/BuyerDashboardPage';
+import { DistrictPage } from './pages/DistrictPage';
 import { HomePage } from './pages/HomePage';
 import { OrderPage } from './pages/OrderPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { ProducerPage } from './pages/ProducerPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { SellerDashboardPage } from './pages/SellerDashboardPage';
 import { TrendingPage } from './pages/TrendingPage';
 
 function AppRoutes() {
@@ -29,10 +37,26 @@ function AppRoutes() {
     );
   }
 
+  if (path === '/login/buyer') {
+    return (
+      <AppShell>
+        <AuthPage modeRoute="buyer" />
+      </AppShell>
+    );
+  }
+
+  if (path === '/login/producer') {
+    return (
+      <AppShell>
+        <AuthPage modeRoute="producer" />
+      </AppShell>
+    );
+  }
+
   if (path === '/login' || path === '/auth' || path === '/account') {
     return (
       <AppShell>
-        <AuthPage />
+        <AuthPage modeRoute="chooser" />
       </AppShell>
     );
   }
@@ -95,6 +119,65 @@ function AppRoutes() {
     );
   }
 
+  if (path === '/business/register') {
+    return (
+      <AppShell>
+        <BusinessRegisterPage />
+      </AppShell>
+    );
+  }
+
+  if (path.startsWith('/business/')) {
+    const businessId = path.slice('/business/'.length);
+    return (
+      <AppShell>
+        <BusinessProfilePage businessId={businessId} />
+      </AppShell>
+    );
+  }
+
+  if (path === '/seller' || path.startsWith('/seller/')) {
+    return (
+      <AppShell>
+        <SellerDashboardPage />
+      </AppShell>
+    );
+  }
+
+  if (path === '/buyer/dashboard' || path === '/requirements/new') {
+    return (
+      <AppShell>
+        <BuyerDashboardPage />
+      </AppShell>
+    );
+  }
+
+  if (path.startsWith('/requirements/')) {
+    const requirementId = path.slice('/requirements/'.length);
+    return (
+      <AppShell>
+        <BuyerDashboardPage requirementId={requirementId} />
+      </AppShell>
+    );
+  }
+
+  if (path.startsWith('/districts/')) {
+    const districtSlug = path.slice('/districts/'.length);
+    return (
+      <AppShell>
+        <DistrictPage districtSlug={districtSlug} />
+      </AppShell>
+    );
+  }
+
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    return (
+      <AppShell>
+        <AdminPage />
+      </AppShell>
+    );
+  }
+
   return (
     <AppShell>
       <HomePage />
@@ -111,9 +194,12 @@ export default function App() {
             <BuyModeProvider>
               <SavedProvider>
                 <CompareProvider>
-                  <RouterProvider>
-                    <AppRoutes />
-                  </RouterProvider>
+                  <MultiSupplierCartProvider>
+                    <RouterProvider>
+                      <AppRoutes />
+                      <MultiSupplierDraftPanel variant="drawer" />
+                    </RouterProvider>
+                  </MultiSupplierCartProvider>
                 </CompareProvider>
               </SavedProvider>
             </BuyModeProvider>

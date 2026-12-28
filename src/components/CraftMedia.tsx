@@ -41,7 +41,6 @@ export function getCraftPhotoFallback(
   if (dist.includes('moradabad') || dist.includes('etah')) return STUDIO_IMAGES.artisanHands;
   if (dist.includes('mirzapur') || dist.includes('sant kabir')) return STUDIO_IMAGES.peacockDiya;
   if (dist.includes('lucknow')) return STUDIO_IMAGES.lucknowChikankari;
-  if (dist.includes('jaipur')) return STUDIO_IMAGES.jaipurPottery;
   if (dist.includes('khurja') || dist.includes('bulandshahr')) return STUDIO_IMAGES.khurjaCeramic;
   if (dist.includes('firozabad')) return STUDIO_IMAGES.glassVase;
   if (dist.includes('saharanpur') || dist.includes('bijnor') || dist.includes('mainpuri')) {

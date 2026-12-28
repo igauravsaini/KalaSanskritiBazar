@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -6,7 +7,12 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { getPreviewCatalog } from './src/data/seedData.ts';
-import { DISTRICT_HINDI_MAP, getDistrictCountMap, getUpGiRegistryData } from './src/data/upGiDirectory.ts';
+import {
+  DISTRICT_HINDI_MAP,
+  getDistrictCountMap,
+  getUpGiRegistryData,
+  normalizeUpDistrict,
+} from './src/data/upGiDirectory.ts';
 import { matchBulkOrder } from './src/lib/orderMatcher.ts';
 import type {
   AssistantClientAction,
@@ -23,12 +29,23 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Load full unified catalog once (12 core studio producers / 27 products + 42 UP GI districts / 85 entries)
+// Load full unified UP-only catalog once (11 core studio producers / 24 products + 42 UP GI districts / 82 registry entries)
 const CORE_CATALOG = getPreviewCatalog();
 const UP_REGISTRY = getUpGiRegistryData();
 
-const ALL_PRODUCERS: Producer[] = [...CORE_CATALOG.producers, ...UP_REGISTRY.producers];
-const ALL_PRODUCTS: Product[] = [...CORE_CATALOG.products, ...UP_REGISTRY.products];
+const ALL_PRODUCERS: Producer[] = [...CORE_CATALOG.producers, ...UP_REGISTRY.producers]
+  .map((p) => {
+    const district = normalizeUpDistrict(p.district);
+    return district ? (district === p.district ? p : { ...p, district }) : null;
+  })
+  .filter((p): p is Producer => p !== null);
+
+const ALL_PRODUCTS: Product[] = [...CORE_CATALOG.products, ...UP_REGISTRY.products]
+  .map((item) => {
+    const district = normalizeUpDistrict(item.district);
+    return district ? (district === item.district ? item : { ...item, district }) : null;
+  })
+  .filter((item): item is Product => item !== null);
 const PRODUCER_BY_ID = new Map<string, Producer>(ALL_PRODUCERS.map((p) => [p.id, p]));
 const GI_COUNT_MAP = getDistrictCountMap();
 
@@ -57,7 +74,90 @@ const ALLOWED_NAV_PATHS = new Set<string>([
   '/orders',
   '/producer',
   '/login',
+  '/business/register',
+  '/seller/dashboard',
+  '/buyer/dashboard',
+  '/requirements/new',
 ]);
+
+// Optional RS256 Firebase ID token verifier using Google SecureToken public x509 certs (no IAM needed)
+const FIREBASE_PROJECT_ID = 'thermal-granite-cdrm3';
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(5000) },
+  );
+  if (!resp.ok) {
+    throw new Error(`JWKS fetch failed: ${resp.status}`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = (maxAgeMatch ? Number(maxAgeMatch[1]) : 3600) * 1000;
+  cachedGoogleCerts = { certs, expiresAt: now + Math.max(60_000, ttlMs) };
+  return certs;
+}
+
+export async function verifyFirebaseBearerToken(
+  authHeader: string | undefined,
+): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const certs = await fetchGoogleSecureTokenCerts();
+    const pem = certs[header.kid];
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    if (!verifier.verify(pem, Buffer.from(parts[2], 'base64url'))) return null;
+
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.aud !== FIREBASE_PROJECT_ID ||
+      payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
+      !payload.sub ||
+      typeof payload.exp !== 'number' ||
+      payload.exp < nowSec
+    ) {
+      return null;
+    }
+    return {
+      uid: payload.sub,
+      email: payload.email,
+      emailVerified: Boolean(payload.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const requirementParseSchema = z.object({
+  text: z.string().trim().min(4).max(1000),
+  lang: z.enum(['en', 'hi']).default('en'),
+});
 
 const AI_TIMEOUT_MS = 10_000;
 
@@ -644,7 +744,7 @@ Voice & Tone:
 - Do not repeat "Sample data", "Not Yet Verified", or QR disclaimers in unrelated craft chat messages — the site footer handles those clearly.
 
 Real tools (call them directly when relevant):
-1. search_catalog — Find real crafts/produce across 42 UP GI districts (85 tags) plus Jaipur & Khurja.
+1. search_catalog — Find real crafts/produce strictly across the 42 UP GI districts (82 GI registry entries + 24 UP studio items).
 2. plan_bulk_order — Split a requested bulk quantity across eligible workshops deterministically. Never invent quantities or prices.
 3. navigate_page — Open Home (/), All GI (/products), Trending (/trending), Bulk Order (/order), My Orders (/orders), Producer Studio (/producer), or Account (/login).
 4. get_trending_summary — Fetch curated trending crafts and top districts (Varanasi has 23 GI tags).
@@ -986,17 +1086,17 @@ const ASSISTANT_TOOLS = [
     type: 'function' as const,
     name: 'search_catalog',
     description:
-      'Search and filter the full KalasanskritiBazar catalog (42 UP GI districts, 85 GI tags + Jaipur & Khurja studio items). Returns real products, prices in INR, lead times, available capacity, and district.',
+      'Search and filter the full KalasanskritiBazar UP-only catalog (42 UP GI districts, 82 GI registry entries + 24 UP studio items). Returns real products, prices in INR, lead times, available capacity, and district.',
     parameters: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Optional keyword such as diya, silk, durrie, lock, rice, mango, tabla, perfume, pottery.',
+          description: 'Optional keyword such as diya, silk, durrie, lock, rice, mango, tabla, perfume, pottery, khurja.',
         },
         district: {
           type: 'string',
-          description: 'Optional exact district name in English, e.g. Varanasi, Moradabad, Agra, Aligarh, Kannauj, Lucknow, Jaipur, Khurja, Siddharthnagar.',
+          description: 'Optional exact UP district name in English, e.g. Varanasi, Moradabad, Agra, Aligarh, Bulandshahr, Kannauj, Lucknow, Siddharthnagar.',
         },
         category: {
           type: 'string',
@@ -1456,6 +1556,137 @@ async function startServer() {
     res.json({ ok: true, products: ALL_PRODUCTS.length, producers: ALL_PRODUCERS.length });
   });
 
+  // Cryptographically random public passport code generator (no PII, non-guessable)
+  app.post('/api/passports/code', (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a minute.' });
+      return;
+    }
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(12);
+    let raw = '';
+    for (const b of bytes) raw += alphabet[b % alphabet.length];
+    const code = `KSB-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+    res.json({ code });
+  });
+
+  // AI-assisted requirement parser with deterministic fallback (never invents prices/capacities)
+  app.post('/api/requirements/parse', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp)) {
+      res.status(429).json({ error: 'Too many requests right now. Please wait a minute.' });
+      return;
+    }
+
+    const parsed = requirementParseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a requirement description (4 to 1000 characters).' });
+      return;
+    }
+
+    const { text, lang } = parsed.data;
+    const lower = text.toLowerCase();
+    const qtyMatch = text.match(/\b(\d{1,3}(?:,\d{3})+|\d+)\s*(?:pcs|pieces|units|qty|नग|पीस)?\b/i);
+    const extractedQty = qtyMatch ? Number(qtyMatch[1].replace(/,/g, '')) : undefined;
+    const safeQty =
+      extractedQty && Number.isFinite(extractedQty) && extractedQty >= 1 && extractedQty <= 100_000
+        ? Math.round(extractedQty)
+        : undefined;
+
+    const { category } = detectCategoryInText(lower);
+    const preferredDistrict = detectDistrictInText(lower);
+    const budgetMatch = lower.match(/(?:under|below|budget|max|₹|rs\.?|बजट)\s*(?:₹|rs\.?)?\s*(\d{1,3}(?:,\d{2,3})+|\d{3,8})/i);
+    const budgetInr = budgetMatch ? Number(budgetMatch[1].replace(/,/g, '')) : undefined;
+    const daysMatch = lower.match(/(?:within|in|by|days?|दिन|दिनों)\s*(\d{1,3})|(\d{1,3})\s*(?:days?|दिन|दिनों)/i);
+    const daysRaw = Number(daysMatch?.[1] || daysMatch?.[2] || 0);
+    const neededBy =
+      Number.isFinite(daysRaw) && daysRaw >= 1 && daysRaw <= 180
+        ? new Date(Date.now() + daysRaw * 86_400_000).toISOString().slice(0, 10)
+        : undefined;
+
+    const cityMatch = text.match(/(?:deliver(?:y)?(?:\s+to)?|to|for|in)\s+([A-Za-z][A-Za-z\s]{2,22}?)(?:\s+(?:within|in|by|under|below|before|budget)\b|[,.!?]|$)/i);
+    const deliveryCity =
+      cityMatch?.[1]?.trim() && !/^(days?|within|bulk|gift|gifts|pcs|pieces)$/i.test(cityMatch[1].trim())
+        ? cityMatch[1].trim()
+        : undefined;
+
+    const optionalUser = await verifyFirebaseBearerToken(req.headers.authorization);
+
+    const baseResult = {
+      category: category ?? undefined,
+      quantity: safeQty,
+      budgetInr: budgetInr && budgetInr >= 100 ? Math.round(budgetInr) : undefined,
+      preferredDistrict,
+      deliveryCity,
+      neededBy,
+      authenticated: Boolean(optionalUser),
+      source: 'deterministic' as 'deterministic' | 'gemini',
+      notes:
+        lang === 'hi'
+          ? 'आपके संदेश से उपलब्ध विवरण निकाले गए हैं। प्रकाशित करने से पहले कृपया जाँच लें।'
+          : 'Extracted fields from your note without inventing prices or capacities. Please confirm before publishing.',
+    };
+
+    if (!process.env.GEMINI_API_KEY?.trim() || (baseResult.category && baseResult.quantity)) {
+      res.json(baseResult);
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const prompt = [
+        'Extract structured sourcing fields from this buyer requirement strictly as JSON.',
+        'Allowed categories: brass, metal, glass, wood, perfume, pottery, textile, stone, food, music, leather, craft.',
+        'Never invent prices, quantities, dates, or districts not explicitly stated. Return null for missing fields.',
+        `Today UTC: ${new Date().toISOString().slice(0, 10)}`,
+        `Requirement text: """${text}"""`,
+        'Return JSON ONLY with keys: category, quantity, budgetInr, preferredDistrict, deliveryCity, neededBy.',
+      ].join('\n');
+
+      const interaction = await withAbortTimeout(
+        8000,
+        (signal) =>
+          ai.interactions.create(
+            {
+              model: 'gemini-helium',
+              input: prompt,
+              store: false,
+              generation_config: { thinking_level: 'minimal' },
+            },
+            { signal, timeout_ms: 8000, maxRetries: 0 },
+          ),
+        'TIMEOUT',
+      );
+      const rawOut = (interaction.output_text ?? '').trim();
+      const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const aiObj = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+        const aiCat = typeof aiObj.category === 'string' && CATEGORY_SET.has(aiObj.category) ? (aiObj.category as CraftCategory) : undefined;
+        const aiQty = typeof aiObj.quantity === 'number' && aiObj.quantity >= 1 && aiObj.quantity <= 100_000 ? Math.round(aiObj.quantity) : undefined;
+        const aiBudget = typeof aiObj.budgetInr === 'number' && aiObj.budgetInr >= 100 && aiObj.budgetInr <= 100_000_000 ? Math.round(aiObj.budgetInr) : undefined;
+        const aiDist = typeof aiObj.preferredDistrict === 'string' ? normalizeUpDistrict(aiObj.preferredDistrict) ?? undefined : undefined;
+        const aiCity = typeof aiObj.deliveryCity === 'string' ? aiObj.deliveryCity.trim().slice(0, 80) : undefined;
+        const aiDate = typeof aiObj.neededBy === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(aiObj.neededBy) ? aiObj.neededBy : undefined;
+
+        res.json({
+          ...baseResult,
+          category: baseResult.category ?? aiCat,
+          quantity: baseResult.quantity ?? aiQty,
+          budgetInr: baseResult.budgetInr ?? aiBudget,
+          preferredDistrict: baseResult.preferredDistrict ?? aiDist,
+          deliveryCity: baseResult.deliveryCity ?? aiCity,
+          neededBy: baseResult.neededBy ?? aiDate,
+          source: 'gemini',
+        });
+        return;
+      }
+    } catch {
+      // Safe deterministic fallback
+    }
+    res.json(baseResult);
+  });
+
   app.post('/api/search-by-image', async (req: Request, res: Response) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(clientIp)) {
@@ -1485,7 +1716,7 @@ async function startServer() {
         `Respond in clean plain text using EXACTLY these 5 labeled lines (no markdown **asterisks**, no code fences):`,
         `ITEM: <short name of the craft/object in ${targetLangLabel}>`,
         `CATEGORY: <one exact value from: brass, metal, glass, wood, perfume, pottery, textile, stone, food, music, leather, craft, or none>`,
-        `DISTRICT: <matching UP GI district or Jaipur/Khurja if clearly recognizable, else none>`,
+        `DISTRICT: <matching UP GI district if clearly recognizable, else none>`,
         `KEYWORDS: <3 to 6 English search keywords separated by commas>`,
         `SUMMARY: <2 to 3 simple plain-language sentences in ${targetLangLabel} describing what is in the photo and its traditional craft/GI heritage context from Google Search. Mention honestly that a photo or QR code alone does not prove GI authenticity.>`,
       ]

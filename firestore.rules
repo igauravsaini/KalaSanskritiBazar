@@ -24,21 +24,85 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Strictly derived from verified Google/email identity OR console-managed /admins/{uid}.
+    // Never trusts any client-writable role/isAdmin field on /users/{uid}.
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'hurtgamers38@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidCategory(cat) {
-      return cat in ['brass', 'glass', 'wood', 'perfume', 'pottery', 'textile'];
+      return cat in ['brass', 'metal', 'glass', 'wood', 'perfume', 'pottery', 'textile', 'stone', 'food', 'music', 'leather', 'craft'];
     }
 
-    function isValidDistrict(dist) {
-      return dist in ['Moradabad', 'Firozabad', 'Saharanpur', 'Kannauj', 'Jaipur', 'Varanasi', 'Lucknow', 'Khurja'];
+    function isValidDistrictText(dist) {
+      return dist is string && dist.size() >= 2 && dist.size() <= 64;
     }
 
-    // ---- Entity Validation Blueprints (no existing()/diff() inside helpers) ----
-    function isValidProducer(data) {
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'provider', 'role', 'preferredLang', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'provider', 'role', 'capabilities', 'businessIds', 'onboardingStatus', 'phone', 'preferredLang', 'district', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.provider in ['google.com', 'password']
+        && data.role in ['buyer', 'artisan']
+        && data.preferredLang in ['en', 'hi']
+        && (!('capabilities' in data) || (data.capabilities is list && data.capabilities.size() >= 1 && data.capabilities.size() <= 9))
+        && (!('businessIds' in data) || (data.businessIds is list && data.businessIds.size() <= 20))
+        && (!('onboardingStatus' in data) || data.onboardingStatus in ['new', 'business_draft', 'business_submitted', 'complete'])
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 32))
+        && (!('district' in data) || data.district == null || (data.district is string && data.district.size() <= 64))
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidBusinessPublic(data) {
+      return data.keys().hasAll(['businessId', 'ownerUid', 'businessType', 'displayName', 'slug', 'publicDescription', 'categories', 'district', 'state', 'supplierRole', 'publicVerificationSummary', 'profileStatus', 'updatedAt'])
+        && data.businessId is string && isValidId(data.businessId)
+        && isValidId(data.ownerUid)
+        && data.businessType in ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'producer_group', 'exporter']
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80
+        && data.publicDescription is string && data.publicDescription.size() <= 1000
+        && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 12
+        && isValidDistrictText(data.district)
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 64
+        && data.supplierRole in ['producer', 'distributor', 'both']
+        && data.publicVerificationSummary is map
+        && data.profileStatus in ['draft', 'submitted', 'under_review', 'needs_more_information', 'approved', 'rejected', 'suspended']
+        && data.updatedAt is timestamp;
+    }
+
+    function hasUnverifiedSummary(data) {
+      return data.publicVerificationSummary.identityVerified == false
+        && data.publicVerificationSummary.businessVerified == false
+        && data.publicVerificationSummary.producerVerified == false
+        && data.publicVerificationSummary.giRecordChecked == false
+        && data.publicVerificationSummary.authorisedUserChecked == false;
+    }
+
+    function isValidBusinessPrivate(data) {
+      return data.keys().hasAll(['businessId', 'ownerUid', 'legalName', 'registeredAddress', 'representativeName', 'phone', 'email', 'contactPreference', 'updatedAt'])
+        && isValidId(data.businessId)
+        && isValidId(data.ownerUid)
+        && data.legalName is string && data.legalName.size() >= 2 && data.legalName.size() <= 160
+        && data.registeredAddress is string && data.registeredAddress.size() <= 400
+        && data.representativeName is string && data.representativeName.size() >= 1 && data.representativeName.size() <= 120
+        && data.phone is string && data.phone.size() <= 32
+        && data.email is string && data.email.size() <= 180
+        && data.contactPreference in ['platform_only', 'phone', 'email']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSampleProducer(data) {
       return data.keys().hasAll(['name', 'nameHi', 'district', 'craft', 'verification', 'rating', 'isSampleData', 'createdBy'])
-        && data.keys().hasOnly(['name', 'nameHi', 'district', 'craft', 'verification', 'rating', 'isSampleData', 'createdBy'])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.nameHi is string && data.nameHi.size() >= 2 && data.nameHi.size() <= 160
-        && isValidDistrict(data.district)
+        && isValidDistrictText(data.district)
         && isValidCategory(data.craft)
         && data.verification == 'Not Yet Verified'
         && data.rating is number && data.rating >= 0 && data.rating <= 5
@@ -46,14 +110,13 @@ service cloud.firestore {
         && isValidId(data.createdBy);
     }
 
-    function isValidProduct(data) {
+    function isValidSampleProduct(data) {
       return data.keys().hasAll(['producerId', 'name', 'nameHi', 'category', 'district', 'priceInr', 'leadDays', 'available', 'capacityUpdatedAt', 'imageUrl', 'story', 'storyHi', 'isSampleData', 'createdBy'])
-        && data.keys().hasOnly(['producerId', 'name', 'nameHi', 'category', 'district', 'priceInr', 'leadDays', 'available', 'capacityUpdatedAt', 'imageUrl', 'story', 'storyHi', 'isSampleData', 'createdBy'])
         && isValidId(data.producerId)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
         && data.nameHi is string && data.nameHi.size() >= 2 && data.nameHi.size() <= 180
         && isValidCategory(data.category)
-        && isValidDistrict(data.district)
+        && isValidDistrictText(data.district)
         && data.priceInr is int && data.priceInr >= 1 && data.priceInr <= 1000000
         && data.leadDays is int && data.leadDays >= 1 && data.leadDays <= 365
         && data.available is int && data.available >= 0 && data.available <= 100000
@@ -65,34 +128,40 @@ service cloud.firestore {
         && isValidId(data.createdBy);
     }
 
+    function isValidLiveProduct(data) {
+      return data.keys().hasAll(['businessId', 'ownerUid', 'name', 'category', 'district', 'state', 'priceInr', 'minimumOrderQuantity', 'readyStock', 'monthlyProductionCapacity', 'committedQuantity', 'reservedQuantity', 'availableToPromise', 'leadDays', 'available', 'capacityUpdatedAt', 'listingStatus', 'isSampleData'])
+        && isValidId(data.businessId)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && isValidCategory(data.category)
+        && isValidDistrictText(data.district)
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 64
+        && data.priceInr is int && data.priceInr >= 1 && data.priceInr <= 1000000
+        && data.minimumOrderQuantity is int && data.minimumOrderQuantity >= 1 && data.minimumOrderQuantity <= 100000
+        && data.readyStock is int && data.readyStock >= 0 && data.readyStock <= 100000
+        && data.monthlyProductionCapacity is int && data.monthlyProductionCapacity >= 0 && data.monthlyProductionCapacity <= 100000
+        && data.committedQuantity is int && data.committedQuantity >= 0 && data.committedQuantity <= 100000
+        && data.reservedQuantity is int && data.reservedQuantity >= 0 && data.reservedQuantity <= 100000
+        && data.availableToPromise is int && data.availableToPromise >= 0 && data.availableToPromise <= 200000
+        && data.leadDays is int && data.leadDays >= 1 && data.leadDays <= 365
+        && data.available is int && data.available >= 0 && data.available <= 200000
+        && data.capacityUpdatedAt is timestamp
+        && data.listingStatus in ['draft', 'pending', 'active', 'rejected', 'paused', 'archived']
+        && data.isSampleData == false;
+    }
+
     function isValidSeedMeta(data) {
       return data.keys().hasAll(['version', 'producerCount', 'productCount', 'seededBy', 'seededAt'])
         && data.keys().hasOnly(['version', 'producerCount', 'productCount', 'seededBy', 'seededAt'])
         && data.version is int && data.version >= 1 && data.version <= 100
-        && data.producerCount is int && data.producerCount >= 1 && data.producerCount <= 50
-        && data.productCount is int && data.productCount >= 1 && data.productCount <= 100
+        && data.producerCount is int && data.producerCount >= 1 && data.producerCount <= 100
+        && data.productCount is int && data.productCount >= 1 && data.productCount <= 200
         && isValidId(data.seededBy)
         && data.seededAt is timestamp;
     }
 
-    function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'provider', 'role', 'preferredLang', 'loginCount', 'createdAt', 'lastLoginAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'provider', 'role', 'preferredLang', 'district', 'loginCount', 'createdAt', 'lastLoginAt'])
-        && isValidId(data.uid)
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
-        && data.provider in ['google.com', 'password']
-        && data.role in ['buyer', 'artisan']
-        && data.preferredLang in ['en', 'hi']
-        && (!('district' in data) || data.district == null || (data.district is string && data.district.size() <= 64))
-        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
-        && data.createdAt is timestamp
-        && data.lastLoginAt is timestamp;
-    }
-
     function isValidRequirement(data) {
       return data.keys().hasAll(['rawText', 'category', 'quantity', 'neededBy', 'deliveryCity', 'ownerId', 'createdAt'])
-        && data.keys().hasOnly(['rawText', 'category', 'quantity', 'budgetInr', 'neededBy', 'deliveryCity', 'ownerId', 'createdAt'])
         && data.rawText is string && data.rawText.size() >= 1 && data.rawText.size() <= 1000
         && isValidCategory(data.category)
         && data.quantity is int && data.quantity >= 1 && data.quantity <= 100000
@@ -100,12 +169,13 @@ service cloud.firestore {
         && data.neededBy is string && data.neededBy.size() == 10 && data.neededBy.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && data.deliveryCity is string && data.deliveryCity.size() >= 2 && data.deliveryCity.size() <= 100
         && isValidId(data.ownerId)
+        && (!('visibility' in data) || data.visibility in ['invited', 'open_to_suppliers'])
+        && (!('status' in data) || data.status in ['draft', 'open', 'matching', 'quotes_received', 'under_negotiation', 'awarded', 'partially_awarded', 'fulfilled', 'cancelled', 'expired'])
         && data.createdAt is timestamp;
     }
 
     function isValidOrder(data) {
       return data.keys().hasAll(['requirementId', 'status', 'totalInr', 'totalQuantity', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['requirementId', 'status', 'totalInr', 'totalQuantity', 'ownerId', 'createdAt', 'updatedAt'])
         && isValidId(data.requirementId)
         && data.status in ['proposed', 'accepted', 'confirmed', 'cancelled']
         && data.totalInr is int && data.totalInr >= 0 && data.totalInr <= 1000000000
@@ -117,7 +187,6 @@ service cloud.firestore {
 
     function isValidAllocation(data) {
       return data.keys().hasAll(['orderId', 'productId', 'producerId', 'quantity', 'unitPriceInr', 'status', 'ownerId', 'createdAt'])
-        && data.keys().hasOnly(['orderId', 'productId', 'producerId', 'quantity', 'unitPriceInr', 'status', 'ownerId', 'createdAt'])
         && isValidId(data.orderId)
         && isValidId(data.productId)
         && isValidId(data.producerId)
@@ -130,20 +199,55 @@ service cloud.firestore {
 
     function isValidBatch(data) {
       return data.keys().hasAll(['orderId', 'code', 'category', 'district', 'verification', 'ownerId', 'createdAt'])
-        && data.keys().hasOnly(['orderId', 'code', 'category', 'district', 'verification', 'ownerId', 'createdAt'])
         && isValidId(data.orderId)
         && data.code is string && data.code.size() >= 6 && data.code.size() <= 64 && data.code.matches('^[A-Z0-9\\-]+$')
         && isValidCategory(data.category)
-        && isValidDistrict(data.district)
+        && isValidDistrictText(data.district)
         && data.verification == 'Not Yet Verified'
         && isValidId(data.ownerId)
         && data.createdAt is timestamp;
     }
 
-    // ---- Collection Rules ----
+    // Strict allowlist: NEVER permits buyerUid, ownerId, orderId, phone, email, address, or internal prices.
+    function isValidPublicPassport(data) {
+      return data.keys().hasAll(['publicCode', 'batchNumber', 'productName', 'category', 'productTypes', 'originDistrict', 'originState', 'businessPublicName', 'verificationLabels', 'verificationScopeNote', 'isSampleData', 'updatedAt'])
+        && data.keys().hasOnly(['publicCode', 'batchNumber', 'productName', 'productNameHi', 'category', 'productTypes', 'imageUrl', 'originDistrict', 'originState', 'productionLocation', 'businessId', 'businessPublicName', 'productionPeriod', 'story', 'giName', 'giRegistrationRef', 'registeredProprietor', 'authorisedUserLabel', 'verificationLabels', 'verificationScopeNote', 'reviewedAt', 'isSampleData', 'updatedAt', 'createdAt'])
+        && data.publicCode is string && data.publicCode.size() >= 6 && data.publicCode.size() <= 64 && data.publicCode.matches('^[A-Z0-9\\-]+$')
+        && data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 140
+        && isValidCategory(data.category)
+        && isValidDistrictText(data.originDistrict)
+        && data.businessPublicName is string && data.businessPublicName.size() >= 2 && data.businessPublicName.size() <= 120
+        && data.verificationLabels is list && data.verificationLabels.size() >= 1 && data.verificationLabels.size() <= 8
+        && data.verificationScopeNote is string && data.verificationScopeNote.size() <= 400
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessPost(data) {
+      return data.keys().hasAll(['businessId', 'ownerUid', 'businessName', 'district', 'postType', 'title', 'body', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['businessId', 'ownerUid', 'businessName', 'district', 'postType', 'title', 'body', 'imageUrl', 'category', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.businessId)
+        && isValidId(data.ownerUid)
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 120
+        && isValidDistrictText(data.district)
+        && data.postType in ['workshop_update', 'new_batch', 'capacity_alert', 'craft_story']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 1200
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300))
+        && (!('category' in data) || isValidCategory(data.category))
+        && data.status in ['draft', 'published']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Admins Registry (Console-managed, never client-writable) ----
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // ---- Users (Private owner-only PII isolation) ----
     match /users/{userId} {
-      // Strictly owner-only private PII isolation; never allow listing other accounts
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if false;
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -162,13 +266,11 @@ service cloud.firestore {
         && incoming().lastLoginAt == request.time
         && incoming().loginCount >= existing().loginCount
         && incoming().loginCount <= existing().loginCount + 1
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'provider', 'role', 'preferredLang', 'district', 'loginCount', 'lastLoginAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'provider', 'role', 'capabilities', 'businessIds', 'onboardingStatus', 'phone', 'preferredLang', 'district', 'loginCount', 'lastLoginAt']);
       allow delete: if false;
 
       match /savedItems/{itemId} {
-        allow get, list: if isSignedIn()
-          && isValidId(userId)
-          && request.auth.uid == userId;
+        allow get, list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(itemId)
@@ -178,39 +280,186 @@ service cloud.firestore {
           && incoming().productId == itemId
           && incoming().savedAt == request.time;
         allow update: if false;
-        allow delete: if isSignedIn()
-          && isValidId(userId)
-          && isValidId(itemId)
-          && request.auth.uid == userId;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(itemId) && request.auth.uid == userId;
       }
     }
 
+    // ---- Businesses (Public-safe storefront) ----
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && (
+        existing().profileStatus == 'approved' ||
+        (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.profileStatus == 'approved' ||
+        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+        isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(businessId)
+        && isValidBusinessPublic(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().profileStatus in ['draft', 'submitted']
+        && hasUnverifiedSummary(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(businessId) && isValidBusinessPublic(incoming()) && (
+        (
+          existing().ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().businessId == existing().businessId
+          && incoming().profileStatus in ['draft', 'submitted']
+          && incoming().publicVerificationSummary == existing().publicVerificationSummary
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'publicDescription', 'categories', 'district', 'state', 'serviceAreas', 'supplierRole', 'profileStatus', 'logoUrl', 'publicImages', 'brandsRepresented', 'memberCount', 'yearsActive', 'productionCapacitySummary', 'updatedAt'])
+        ) || (
+          isAdmin()
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['profileStatus', 'reviewReason', 'publicVerificationSummary', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // ---- Business Private PII (Owner & Admin only) ----
+    match /businessPrivate/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(businessId)
+        && isValidBusinessPrivate(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(businessId)
+        && isValidBusinessPrivate(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---- Business Membership ----
+    match /businessMembers/{memberId} {
+      allow get, list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && incoming().uid == request.auth.uid
+        && incoming().memberRole == 'owner'
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- Owner-Only Workshop Posts & Updates ----
+    match /businessPosts/{postId} {
+      allow get: if isValidId(postId) && (
+        existing().status == 'published' ||
+        (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status == 'published' ||
+        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+        isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(postId)
+        && isValidBusinessPost(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid || isAdmin());
+      allow update: if isSignedIn()
+        && isValidId(postId)
+        && isValidBusinessPost(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().businessId == existing().businessId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn()
+        && isValidId(postId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // ---- Sample Producers ----
     match /producers/{producerId} {
       allow get: if isValidId(producerId);
       allow list: if resource.data.isSampleData == true;
       allow create: if isSignedIn()
         && isValidId(producerId)
-        && isValidProducer(incoming())
+        && isValidSampleProducer(incoming())
         && incoming().createdBy == request.auth.uid;
-      allow update, delete: if false;
+      allow update, delete: if isAdmin();
     }
 
+    // ---- Products (Live seller products + backward-compatible sample catalog) ----
     match /products/{productId} {
-      allow get: if isValidId(productId);
-      allow list: if resource.data.isSampleData == true;
+      allow get: if isValidId(productId) && (
+        existing().isSampleData == true ||
+        existing().listingStatus == 'active' ||
+        (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.isSampleData == true ||
+        resource.data.listingStatus == 'active' ||
+        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+        isAdmin();
+      allow create: if isSignedIn() && isValidId(productId) && (
+        (
+          isValidSampleProduct(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().capacityUpdatedAt == request.time
+        ) || (
+          isValidLiveProduct(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().listingStatus in ['draft', 'pending']
+          && incoming().committedQuantity == 0
+          && incoming().reservedQuantity == 0
+          && incoming().capacityUpdatedAt == request.time
+        )
+      );
+      // Fixed ownership check: sample updates bound to creator/admin; live updates bound to owner/admin
+      // or atomic capacity reservations touching strictly inventory counters.
+      allow update: if isSignedIn() && isValidId(productId) && (
+        (
+          existing().isSampleData == true
+          && isValidSampleProduct(incoming())
+          && (existing().createdBy == request.auth.uid || isAdmin())
+          && incoming().producerId == existing().producerId
+          && incoming().createdBy == existing().createdBy
+          && incoming().capacityUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['available', 'capacityUpdatedAt'])
+        ) || (
+          existing().isSampleData == false
+          && isValidLiveProduct(incoming())
+          && existing().ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().businessId == existing().businessId
+          && incoming().listingStatus in ['draft', 'pending', 'paused', 'archived']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameHi', 'priceInr', 'leadDays', 'story', 'storyHi', 'listingStatus', 'readyStock', 'monthlyProductionCapacity', 'availableToPromise', 'available', 'capacityUpdatedAt', 'updatedAt'])
+        ) || (
+          existing().isSampleData == false
+          && isValidLiveProduct(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().capacityUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reservedQuantity', 'committedQuantity', 'availableToPromise', 'available', 'capacityUpdatedAt'])
+        ) || (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['listingStatus', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // ---- GI Record Claims ----
+    match /giClaims/{claimId} {
+      allow get, list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
-        && isValidId(productId)
-        && isValidProduct(incoming())
-        && incoming().createdBy == request.auth.uid
-        && incoming().capacityUpdatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/producers/$(incoming().producerId));
-      allow update: if isSignedIn()
-        && isValidId(productId)
-        && isValidProduct(incoming())
-        && incoming().producerId == existing().producerId
-        && incoming().createdBy == existing().createdBy
-        && incoming().capacityUpdatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['available', 'capacityUpdatedAt']);
+        && isValidId(claimId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
@@ -224,38 +473,98 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // ---- Buyer Requirements ----
     match /requirements/{requirementId} {
-      allow get: if isSignedIn()
-        && isValidId(requirementId)
-        && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(requirementId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().visibility == 'open_to_suppliers' ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.visibility == 'open_to_suppliers' ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(requirementId)
         && isValidRequirement(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if isSignedIn()
+        && isValidId(requirementId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
     }
 
+    // ---- RFQ Invitations ----
+    match /rfqInvitations/{invitationId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.businessOwnerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(invitationId)
+        && incoming().buyerUid == request.auth.uid
+        && incoming().status == 'invited'
+        && incoming().sentAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(invitationId)
+        && (existing().buyerUid == request.auth.uid || existing().businessOwnerUid == request.auth.uid || isAdmin())
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().businessOwnerUid == existing().businessOwnerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'viewedAt']);
+      allow delete: if false;
+    }
+
+    // ---- Supplier Quotes ----
+    match /quotes/{quoteId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.submittedByUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(quoteId)
+        && incoming().submittedByUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().quantityOffered is int && incoming().quantityOffered >= 1 && incoming().quantityOffered <= 100000
+        && incoming().unitPriceInr is int && incoming().unitPriceInr >= 1 && incoming().unitPriceInr <= 1000000
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(quoteId) && (
+        (
+          existing().buyerUid == request.auth.uid
+          && incoming().submittedByUid == existing().submittedByUid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'buyerClarificationNote', 'updatedAt'])
+          && incoming().status in ['awarded', 'partially_awarded', 'rejected', 'clarification_requested']
+        ) || (
+          existing().submittedByUid == request.auth.uid
+          && incoming().buyerUid == existing().buyerUid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          && incoming().status in ['withdrawn', 'revised']
+        ) || isAdmin()
+      );
+      allow delete: if false;
+    }
+
+    // ---- Orders ----
     match /orders/{orderId} {
-      allow get: if isSignedIn()
-        && isValidId(orderId)
-        && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().status == 'proposed'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/requirements/$(incoming().requirementId));
+        && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(orderId)
         && isValidOrder(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().requirementId == existing().requirementId
         && incoming().createdAt == existing().createdAt
@@ -268,31 +577,27 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---- Allocations ----
     match /allocations/{allocationId} {
-      allow get: if isSignedIn()
-        && isValidId(allocationId)
-        && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.supplierOwnerUid == request.auth.uid ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(allocationId)
         && isValidAllocation(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().status == 'pending'
-        && incoming().createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
-        && exists(/databases/$(database)/documents/products/$(incoming().productId))
-        && exists(/databases/$(database)/documents/producers/$(incoming().producerId));
+        && incoming().createdAt == request.time;
       allow update: if isSignedIn()
         && isValidId(allocationId)
-        && isValidAllocation(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || existing().supplierOwnerUid == request.auth.uid || isAdmin())
         && incoming().orderId == existing().orderId
         && incoming().productId == existing().productId
         && incoming().producerId == existing().producerId
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingRef'])
         && (
           (existing().status == 'pending' && incoming().status in ['accepted', 'declined', 'released']) ||
           (existing().status == 'accepted' && incoming().status == 'released')
@@ -300,16 +605,103 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---- Capacity Reservations ----
+    match /capacityReservations/{reservationId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(reservationId)
+        && incoming().status == 'held'
+        && incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 100000
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(reservationId)
+        && incoming().quantity == existing().quantity
+        && incoming().productId == existing().productId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (existing().status == 'held' && incoming().status in ['confirmed', 'released', 'expired']) ||
+          (existing().status == 'confirmed' && incoming().status == 'released')
+        );
+      allow delete: if false;
+    }
+
+    // ---- Private Batch Records & Append-Only Traceability Events ----
     match /batches/{batchId} {
       allow get: if isValidId(batchId);
-      allow list: if isSignedIn()
-        && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(batchId)
         && isValidBatch(incoming())
         && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+
+      match /events/{eventId} {
+        allow get, list: if isValidId(batchId) && isValidId(eventId);
+        allow create: if isSignedIn()
+          && isValidId(batchId)
+          && isValidId(eventId)
+          && incoming().batchCode == batchId
+          && incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 400
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // ---- Public-Safe QR Passport Projection (single lookup by code only, NO list, NO PII) ----
+    match /publicPassports/{publicCode} {
+      allow get: if isValidId(publicCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(publicCode)
+        && isValidPublicPassport(incoming())
+        && incoming().publicCode == publicCode
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(publicCode)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---- In-App Notifications ----
+    match /notifications/{notificationId} {
+      allow get, list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && incoming().recipientUid is string && isValidId(incoming().recipientUid)
+        && incoming().read == false
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(notificationId)
+        && existing().recipientUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
+    // ---- Moderation & Passport Issue Reports (public create, admin review) ----
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(reportId)
+        && incoming().entityType in ['product', 'business', 'passport', 'gi_claim']
+        && incoming().entityId is string && incoming().entityId.size() >= 1 && incoming().entityId.size() <= 128
+        && incoming().reason is string && incoming().reason.size() >= 2 && incoming().reason.size() <= 100
+        && incoming().details is string && incoming().details.size() <= 800
+        && incoming().status == 'open'
         && incoming().createdAt == request.time
-        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'confirmed';
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---- Immutable Admin Audit Logs ----
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
   }

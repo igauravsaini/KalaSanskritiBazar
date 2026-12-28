@@ -7,29 +7,33 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { getPreviewCatalog } from '../data/seedData';
-import { getUpGiRegistryData } from '../data/upGiDirectory';
+import { getUpGiRegistryData, normalizeUpDistrict } from '../data/upGiDirectory';
+import { fetchApprovedBusinesses } from '../lib/businessService';
 import { fetchCatalogFromFirestore, seedSampleCatalog } from '../lib/catalogService';
-import { db } from '../lib/firebase';
 import { getCachedCatalogCounts, type GiCatalogCounts } from '../lib/giCache';
+import {
+  fetchActiveLiveProducts,
+  updateLiveProductCapacity,
+} from '../lib/marketplaceProductService';
 import type { Producer, Product } from '../types/catalog';
+import type { BusinessPublicProfile } from '../types/marketplace';
 
 export type CatalogDataSource = 'firestore' | 'preview' | 'empty';
 
-const CUSTOM_LISTINGS_KEY = 'ksb_producer_custom_listings_v1';
-const CAPACITY_OVERRIDES_KEY = 'ksb_producer_capacity_overrides_v1';
+// Legacy localStorage keys kept read-only for explicit signed-in draft migration
+const LEGACY_CUSTOM_LISTINGS_KEY = 'ksb_producer_custom_listings_v1';
 
-interface CustomListingsStore {
+export interface LegacyLocalDraft {
   producers: Producer[];
   products: Product[];
 }
 
-function readCustomListings(): CustomListingsStore {
+function readLegacyLocalDrafts(): LegacyLocalDraft {
   try {
-    const raw = window.localStorage.getItem(CUSTOM_LISTINGS_KEY);
+    const raw = window.localStorage.getItem(LEGACY_CUSTOM_LISTINGS_KEY);
     if (!raw) return { producers: [], products: [] };
-    const parsed = JSON.parse(raw) as Partial<CustomListingsStore>;
+    const parsed = JSON.parse(raw) as Partial<LegacyLocalDraft>;
     return {
       producers: Array.isArray(parsed.producers) ? parsed.producers : [],
       products: Array.isArray(parsed.products) ? parsed.products : [],
@@ -39,24 +43,17 @@ function readCustomListings(): CustomListingsStore {
   }
 }
 
-function readCapacityOverrides(): Record<string, { available: number; capacityUpdatedAt: string }> {
-  try {
-    const raw = window.localStorage.getItem(CAPACITY_OVERRIDES_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 interface CatalogContextValue {
   coreProducers: Producer[];
   coreProducts: Product[];
+  liveProducts: Product[];
+  approvedBusinesses: BusinessPublicProfile[];
   producers: Producer[];
   products: Product[];
   producerById: Map<string, Producer>;
   catalogCounts: GiCatalogCounts;
+  legacyLocalDrafts: LegacyLocalDraft;
+  clearLegacyLocalDrafts: () => void;
   source: CatalogDataSource;
   loading: boolean;
   error: string | null;
@@ -74,12 +71,11 @@ const CatalogContext = createContext<CatalogContextValue | null>(null);
 export function CatalogProvider({ children }: { children: ReactNode }) {
   const [coreProducers, setCoreProducers] = useState<Producer[]>([]);
   const [coreProducts, setCoreProducts] = useState<Product[]>([]);
-  const [customStore, setCustomStore] = useState<CustomListingsStore>(() =>
-    typeof window !== 'undefined' ? readCustomListings() : { producers: [], products: [] },
+  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
+  const [approvedBusinesses, setApprovedBusinesses] = useState<BusinessPublicProfile[]>([]);
+  const [legacyLocalDrafts, setLegacyLocalDrafts] = useState<LegacyLocalDraft>(() =>
+    typeof window !== 'undefined' ? readLegacyLocalDrafts() : { producers: [], products: [] },
   );
-  const [capacityOverrides, setCapacityOverrides] = useState<
-    Record<string, { available: number; capacityUpdatedAt: string }>
-  >(() => (typeof window !== 'undefined' ? readCapacityOverrides() : {}));
   const [source, setSource] = useState<CatalogDataSource>('empty');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -100,10 +96,16 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchCatalogFromFirestore();
-      if (result.source === 'firestore' && result.products.length > 0) {
-        setCoreProducers(result.producers);
-        setCoreProducts(result.products);
+      const [sampleResult, activeLive, businesses] = await Promise.all([
+        fetchCatalogFromFirestore().catch(() => ({ producers: [], products: [], source: 'empty' as const })),
+        fetchActiveLiveProducts(80).catch(() => []),
+        fetchApprovedBusinesses(60).catch(() => []),
+      ]);
+      setLiveProducts(activeLive);
+      setApprovedBusinesses(businesses);
+      if (sampleResult.source === 'firestore' && sampleResult.products.length > 0) {
+        setCoreProducers(sampleResult.producers);
+        setCoreProducts(sampleResult.products);
         setSource('firestore');
       } else {
         applyPreview();
@@ -127,105 +129,108 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     try {
       const status = await seedSampleCatalog();
       setSeedNotice(status);
-      const updated = await fetchCatalogFromFirestore();
-      if (updated.source === 'firestore' && updated.products.length > 0) {
-        setCoreProducers(updated.producers);
-        setCoreProducts(updated.products);
-        setSource('firestore');
-      }
+      await refresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setSeedError(message);
     } finally {
       setSeeding(false);
     }
+  }, [refresh]);
+
+  const clearLegacyLocalDrafts = useCallback(() => {
+    try {
+      window.localStorage.removeItem(LEGACY_CUSTOM_LISTINGS_KEY);
+    } catch {
+      // ignore
+    }
+    setLegacyLocalDrafts({ producers: [], products: [] });
   }, []);
 
+  // Kept only to update in-memory UI immediately after a Firestore create completes
   const addProducerListing = useCallback((product: Product, producer?: Producer) => {
-    setCustomStore((prev) => {
-      const nextProducers =
-        producer && !prev.producers.some((p) => p.id === producer.id)
-          ? [producer, ...prev.producers]
-          : prev.producers;
-      const nextProducts = [product, ...prev.products.filter((p) => p.id !== product.id)];
-      const updated = { producers: nextProducers, products: nextProducts };
-      try {
-        window.localStorage.setItem(CUSTOM_LISTINGS_KEY, JSON.stringify(updated));
-      } catch {
-        // Ignore storage quota if large photo
-      }
-      return updated;
-    });
+    if (!product.isSampleData && product.listingStatus === 'active') {
+      setLiveProducts((prev) => [product, ...prev.filter((p) => p.id !== product.id)]);
+    }
+    if (producer && !producer.isSampleData) {
+      setCoreProducers((prev) =>
+        prev.some((p) => p.id === producer.id) ? prev : [producer, ...prev],
+      );
+    }
   }, []);
 
   const updateProductCapacity = useCallback(
     async (productId: string, available: number): Promise<'firestore' | 'local'> => {
       const safeQty = Math.max(0, Math.min(100_000, Math.round(available)));
-      const nowIso = new Date().toISOString();
-
-      setCapacityOverrides((prev) => {
-        const next = {
-          ...prev,
-          [productId]: { available: safeQty, capacityUpdatedAt: nowIso },
-        };
-        try {
-          window.localStorage.setItem(CAPACITY_OVERRIDES_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore quota error
-        }
-        return next;
-      });
-
-      const isCoreProduct = coreProducts.some((p) => p.id === productId);
-      if (source === 'firestore' && isCoreProduct) {
-        try {
-          await updateDoc(doc(db, 'products', productId), {
-            available: safeQty,
-            capacityUpdatedAt: serverTimestamp(),
-          });
-          setCoreProducts((prev) =>
-            prev.map((item) =>
-              item.id === productId
-                ? { ...item, available: safeQty, capacityUpdatedAt: nowIso }
-                : item,
-            ),
-          );
-          return 'firestore';
-        } catch {
-          return 'local';
-        }
+      const isLive = liveProducts.some((p) => p.id === productId);
+      if (isLive) {
+        const atp = await updateLiveProductCapacity(productId, {
+          readyStock: safeQty,
+          monthlyProductionCapacity: 0,
+        });
+        const nowIso = new Date().toISOString();
+        setLiveProducts((prev) =>
+          prev.map((item) =>
+            item.id === productId
+              ? { ...item, readyStock: safeQty, availableToPromise: atp, available: atp, capacityUpdatedAt: nowIso }
+              : item,
+          ),
+        );
+        return 'firestore';
       }
-
       return 'local';
     },
-    [coreProducts, source],
+    [liveProducts],
   );
 
-  // Combined catalog: live/core Firestore items + producer studio custom listings + 42-district UP GI registry
+  // Convert approved real businesses into Producer view records (strictly distinct from sample data)
+  const liveBusinessProducers = useMemo<Producer[]>(() => {
+    return approvedBusinesses.map((biz) => ({
+      id: biz.businessId,
+      businessId: biz.businessId,
+      name: biz.displayName,
+      nameHi: biz.displayName,
+      district: biz.district,
+      state: biz.state,
+      craft: biz.categories[0] || 'craft',
+      verification: biz.publicVerificationSummary.businessVerified
+        ? 'Verified Record'
+        : 'Pending Review',
+      rating: 0,
+      isSampleData: false,
+      createdBy: biz.ownerUid,
+      supplierRole: biz.supplierRole,
+    }));
+  }, [approvedBusinesses]);
+
+  // Unified catalog: live approved Firestore items first, then labeled sample core items, then UP GI directory
   const producers = useMemo(() => {
     const seen = new Set<string>();
     const combined: Producer[] = [];
-    for (const p of [...customStore.producers, ...coreProducers, ...registry.producers]) {
+    for (const p of [...liveBusinessProducers, ...coreProducers, ...registry.producers]) {
+      const district = normalizeUpDistrict(p.district) ?? (p.isSampleData ? null : p.district);
+      if (!district) continue;
       if (!seen.has(p.id)) {
         seen.add(p.id);
-        combined.push(p);
+        combined.push(district === p.district ? p : { ...p, district });
       }
     }
     return combined;
-  }, [customStore.producers, coreProducers, registry.producers]);
+  }, [liveBusinessProducers, coreProducers, registry.producers]);
 
   const products = useMemo(() => {
     const seen = new Set<string>();
     const combined: Product[] = [];
-    for (const item of [...customStore.products, ...coreProducts, ...registry.products]) {
+    for (const item of [...liveProducts, ...coreProducts, ...registry.products]) {
+      const district = normalizeUpDistrict(item.district) ?? (item.isSampleData ? null : item.district);
+      if (!district) continue;
       if (!seen.has(item.id)) {
         seen.add(item.id);
-        const override = capacityOverrides[item.id];
-        combined.push(override ? { ...item, ...override } : item);
+        combined.push(district === item.district ? item : { ...item, district });
       }
     }
     return combined;
-  }, [customStore.products, coreProducts, registry.products, capacityOverrides]);
+  }, [liveProducts, coreProducts, registry.products]);
 
   const producerById = useMemo(() => {
     const map = new Map<string, Producer>();
@@ -241,10 +246,14 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     () => ({
       coreProducers,
       coreProducts,
+      liveProducts,
+      approvedBusinesses,
       producers,
       products,
       producerById,
       catalogCounts,
+      legacyLocalDrafts,
+      clearLegacyLocalDrafts,
       source,
       loading,
       error,
@@ -259,10 +268,14 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     [
       coreProducers,
       coreProducts,
+      liveProducts,
+      approvedBusinesses,
       producers,
       products,
       producerById,
       catalogCounts,
+      legacyLocalDrafts,
+      clearLegacyLocalDrafts,
       source,
       loading,
       error,
@@ -281,8 +294,6 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
 
 export function useCatalog(): CatalogContextValue {
   const ctx = useContext(CatalogContext);
-  if (!ctx) {
-    throw new Error('useCatalog must be used within CatalogProvider');
-  }
+  if (!ctx) throw new Error('useCatalog must be used within CatalogProvider');
   return ctx;
 }

@@ -11,7 +11,6 @@ const BRASS_URLI_IMAGE = '/src/assets/images/moradabad_brass_urli_1798400953516.
 const GLASS_VASE_IMAGE = '/src/assets/images/firozabad_glass_vases_1798400954852.jpg';
 const WOOD_BOX_IMAGE = '/src/assets/images/saharanpur_wood_box_1798400954552.jpg';
 const ATTAR_FLACON_IMAGE = '/src/assets/images/kannauj_attar_flacons_1798400954870.jpg';
-const JAIPUR_POTTERY_IMAGE = '/src/assets/images/jaipur_blue_pottery_1798401865493.jpg';
 const VARANASI_SILK_IMAGE = '/src/assets/images/varanasi_banarasi_silk_1798401867393.jpg';
 const LUCKNOW_CHIKANKARI_IMAGE = '/src/assets/images/lucknow_chikankari_fabric_1798401868162.jpg';
 const KHURJA_CERAMIC_IMAGE = '/src/assets/images/khurja_ceramic_ware_1798401866562.jpg';
@@ -28,7 +27,6 @@ export const STUDIO_IMAGES = {
   glassVase: GLASS_VASE_IMAGE,
   woodBox: WOOD_BOX_IMAGE,
   attarFlacon: ATTAR_FLACON_IMAGE,
-  jaipurPottery: JAIPUR_POTTERY_IMAGE,
   varanasiSilk: VARANASI_SILK_IMAGE,
   lucknowChikankari: LUCKNOW_CHIKANKARI_IMAGE,
   khurjaCeramic: KHURJA_CERAMIC_IMAGE,
@@ -118,16 +116,6 @@ export const SEED_PRODUCERS: Omit<Producer, 'createdBy'>[] = [
     isSampleData: true,
   },
   {
-    id: 'prod-jaipur-1',
-    name: 'Neel Kala Pottery Studio',
-    nameHi: 'नील कला पॉटरी स्टूडियो',
-    district: 'Jaipur',
-    craft: 'pottery',
-    verification: 'Not Yet Verified',
-    rating: 4.8,
-    isSampleData: true,
-  },
-  {
     id: 'prod-varanasi-1',
     name: 'Kashi Loom Weavers',
     nameHi: 'काशी लूम वीवर्स',
@@ -149,9 +137,9 @@ export const SEED_PRODUCERS: Omit<Producer, 'createdBy'>[] = [
   },
   {
     id: 'prod-khurja-1',
-    name: 'Mitti Roop Ceramics',
-    nameHi: 'मिट्टी रूप सिरेमिक्स',
-    district: 'Khurja',
+    name: 'Mitti Roop Ceramics (Khurja)',
+    nameHi: 'मिट्टी रूप सिरेमिक्स (खुर्जा)',
+    district: 'Bulandshahr',
     craft: 'pottery',
     verification: 'Not Yet Verified',
     rating: 4.6,
@@ -432,61 +420,6 @@ export const SEED_PRODUCTS: Omit<Product, 'createdBy'>[] = [
       'गर्मी के मौसम के लिए खस की जड़ों से तैयार शांत, ठंडी और ताज़गी भरी सुगंध। बिना अल्कोहल का पारंपरिक इत्र सुरक्षित शीशी में।',
     isSampleData: true,
   },
-  // ---- Jaipur (Blue Pottery) ----
-  {
-    id: 'item-pottery-1',
-    producerId: 'prod-jaipur-1',
-    name: 'Cobalt Floral Blue Pottery Vase',
-    nameHi: 'कोबाल्ट फूल ब्लू पॉटरी फूलदान',
-    category: 'pottery',
-    district: 'Jaipur',
-    priceInr: 580,
-    leadDays: 18,
-    available: 210,
-    capacityUpdatedAt: SAMPLE_UPDATED_AT_ISO,
-    imageUrl: JAIPUR_POTTERY_IMAGE,
-    story:
-      'Hand-molded from quartz stone paste—without clay—and painted with mineral cobalt and turquoise botanical brushwork before low-temperature kiln firing.',
-    storyHi:
-      'बिना चिकनी मिट्टी के क्वार्ट्ज़ पत्थर के पेस्ट से हाथ से ढला और कोबाल्ट व फ़िरोज़ी खनिज रंगों से फूलों की चित्रकारी किया गया पारंपरिक जयपुरी फूलदान।',
-    isSampleData: true,
-  },
-  {
-    id: 'item-pottery-2',
-    producerId: 'prod-jaipur-1',
-    name: 'Hand-Painted Jaipur Wall Plate (10 in)',
-    nameHi: 'हस्त-चित्रित जयपुरी वॉल प्लेट (10 इंच)',
-    category: 'pottery',
-    district: 'Jaipur',
-    priceInr: 460,
-    leadDays: 15,
-    available: 260,
-    capacityUpdatedAt: SAMPLE_UPDATED_AT_ISO,
-    imageUrl: JAIPUR_POTTERY_IMAGE,
-    story:
-      'Decorative glazed quartz plate finished with concentric Mughal-inspired vine borders. Includes rear hanging slot for boutique hotels and gifting.',
-    storyHi:
-      'पारंपरिक बेल-बूटे की किनारी वाली चमकदार क्वार्ट्ज़ सजावटी प्लेट। पीछे टाँगने का खांचा दिया गया है, होटल और उपहार सेट के लिए उत्तम।',
-    isSampleData: true,
-  },
-  {
-    id: 'item-pottery-3',
-    producerId: 'prod-jaipur-1',
-    name: 'Blue Pottery Ceramic Soap Dispenser',
-    nameHi: 'ब्लू पॉटरी सिरेमिक सोप डिस्पेंसर',
-    category: 'pottery',
-    district: 'Jaipur',
-    priceInr: 310,
-    leadDays: 14,
-    available: 300,
-    capacityUpdatedAt: SAMPLE_UPDATED_AT_ISO,
-    imageUrl: JAIPUR_POTTERY_IMAGE,
-    story:
-      'Lead-free glazed bath dispenser painted in Jaipur floral patterns and topped with a brushed brass pump. Ideal for eco-resorts and homestays.',
-    storyHi:
-      'जयपुरी फूलों से सजा सीसा-रहित चमकदार सिरेमिक डिस्पेंसर, ब्रास पंप के साथ। होमस्टे और इको-रिसॉर्ट के लिए बेहद उपयोगी।',
-    isSampleData: true,
-  },
   // ---- Varanasi (Banarasi Silk Textile) ----
   {
     id: 'item-textile-1',
@@ -597,14 +530,14 @@ export const SEED_PRODUCTS: Omit<Product, 'createdBy'>[] = [
       'हाथ से मुड़े किनारों और कोने पर बारीक फूल कढ़ाई वाले मुलायम कॉटन रूमाल, त्योहारों पर उपहार के लिए साफ़-सुथरे बॉक्स में।',
     isSampleData: true,
   },
-  // ---- Khurja (Glazed Ceramic Pottery) ----
+  // ---- Bulandshahr / Khurja (Glazed Ceramic Pottery) ----
   {
     id: 'item-pottery-4',
     producerId: 'prod-khurja-1',
-    name: 'Glazed Stoneware Kulhad Set (6 pcs)',
-    nameHi: 'ग्लेज़्ड स्टोनवेयर कुल्हड़ सेट (6 नग)',
+    name: 'Khurja Glazed Stoneware Kulhad Set (6 pcs)',
+    nameHi: 'खुर्जा ग्लेज़्ड स्टोनवेयर कुल्हड़ सेट (6 नग)',
     category: 'pottery',
-    district: 'Khurja',
+    district: 'Bulandshahr',
     priceInr: 480,
     leadDays: 12,
     available: 340,
@@ -619,37 +552,37 @@ export const SEED_PRODUCTS: Omit<Product, 'createdBy'>[] = [
   {
     id: 'item-pottery-5',
     producerId: 'prod-khurja-1',
-    name: 'Speckled Ceramic Serving Bowl',
-    nameHi: 'चितकबरा सिरेमिक सर्विंग बाउल',
+    name: 'Khurja Speckled Ceramic Serving Bowl',
+    nameHi: 'खुर्जा चितकबरा सिरेमिक सर्विंग बाउल',
     category: 'pottery',
-    district: 'Khurja',
+    district: 'Bulandshahr',
     priceInr: 390,
     leadDays: 14,
     available: 230,
     capacityUpdatedAt: SAMPLE_UPDATED_AT_ISO,
     imageUrl: KHURJA_CERAMIC_IMAGE,
     story:
-      'Generous wheel-thrown stoneware bowl blending warm sand clay with hand-dipped indigo mineral rim glaze. Crafted for restaurants and home tables.',
+      'Generous wheel-thrown stoneware bowl blending warm sand clay with hand-dipped indigo mineral rim glaze. Crafted in Khurja, Bulandshahr for restaurants and home tables.',
     storyHi:
-      'चाक पर हाथ से बना चौड़ा स्टोनवेयर बाउल, किनारों पर नीले खनिज ग्लेज़ की परतों के साथ। रेस्तरां और रसोई दोनों के लिए उपयुक्त।',
+      'चाक पर हाथ से बना चौड़ा स्टोनवेयर बाउल, किनारों पर नीले खनिज ग्लेज़ की परतों के साथ। खुर्जा, बुलंदशहर में रेस्तरां और रसोई दोनों के लिए निर्मित।',
     isSampleData: true,
   },
   {
     id: 'item-pottery-6',
     producerId: 'prod-khurja-1',
-    name: 'Matte Terracotta & Cream Tea Mug',
-    nameHi: 'मैट टेराकोटा और क्रीम चाय मग',
+    name: 'Khurja Matte Terracotta & Cream Tea Mug',
+    nameHi: 'खुर्जा मैट टेराकोटा और क्रीम चाय मग',
     category: 'pottery',
-    district: 'Khurja',
+    district: 'Bulandshahr',
     priceInr: 220,
     leadDays: 10,
     available: 380,
     capacityUpdatedAt: SAMPLE_UPDATED_AT_ISO,
     imageUrl: NIZAMABAD_CLAY_IMAGE,
     story:
-      'Ergonomic ceramic coffee and chai mug crafted in Khurja with unglazed warm base grip and chip-resistant ivory interior.',
+      'Ergonomic ceramic coffee and chai mug crafted in Khurja, Bulandshahr with unglazed warm base grip and chip-resistant ivory interior.',
     storyHi:
-      'पकड़ने में आरामदायक सिरेमिक चाय व कॉफी मग, नीचे प्राकृतिक टेराकोटा किनारा और अंदर टिकाऊ क्रीम कोटिंग।',
+      'खुर्जा, बुलंदशहर में निर्मित आरामदायक सिरेमिक चाय व कॉफी मग, नीचे प्राकृतिक टेराकोटा किनारा और अंदर टिकाऊ क्रीम कोटिंग।',
     isSampleData: true,
   },
 ];

@@ -17,15 +17,28 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
+import { fetchBusinessesByOwner } from '../lib/businessService';
 import { auth, googleProvider } from '../lib/firebase';
-import { fetchUserProfile, recordUserLogin, updateUserPreferences } from '../lib/userService';
+import { fetchUserNotifications } from '../lib/marketplaceService';
+import {
+  checkIsAdminUser,
+  fetchUserProfile,
+  recordUserLogin,
+  updateUserPreferences,
+} from '../lib/userService';
 import type { UserProfile, UserRole } from '../types/catalog';
+import type { AccountCapability, BusinessPublicProfile } from '../types/marketplace';
 
 interface AuthContextValue {
   authReady: boolean;
   firebaseUser: User | null;
   profile: UserProfile | null;
   profileLoading: boolean;
+  isAdmin: boolean;
+  userBusinesses: BusinessPublicProfile[];
+  unreadNotifications: number;
+  refreshBusinesses: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
   signInWithGoogle: (preferredLang: 'en' | 'hi') => Promise<void>;
   signInWithEmail: (
     email: string,
@@ -37,12 +50,15 @@ interface AuthContextValue {
     email: string;
     password: string;
     role: UserRole;
+    capabilities?: AccountCapability[];
     district?: string;
     preferredLang: 'en' | 'hi';
   }) => Promise<void>;
   saveProfile: (updates: {
     displayName: string;
-    role: UserRole;
+    role?: UserRole;
+    capabilities?: AccountCapability[];
+    phone?: string;
     district?: string;
     preferredLang: 'en' | 'hi';
   }) => Promise<void>;
@@ -57,6 +73,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [userBusinesses, setUserBusinesses] = useState<BusinessPublicProfile[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+
+  const loadUserExtras = useCallback(async (user: User | null) => {
+    if (!user) {
+      setIsAdmin(false);
+      setUserBusinesses([]);
+      setUnreadNotifications(0);
+      return;
+    }
+    const [adminFlag, businesses, notifications] = await Promise.all([
+      checkIsAdminUser(user).catch(() => false),
+      fetchBusinessesByOwner(user.uid).catch(() => []),
+      fetchUserNotifications(user.uid).catch(() => []),
+    ]);
+    setIsAdmin(adminFlag);
+    setUserBusinesses(businesses);
+    setUnreadNotifications(notifications.filter((n) => !n.read).length);
+  }, []);
+
+  const refreshBusinesses = useCallback(async () => {
+    if (!auth.currentUser) {
+      setUserBusinesses([]);
+      return;
+    }
+    const list = await fetchBusinessesByOwner(auth.currentUser.uid).catch(() => []);
+    setUserBusinesses(list);
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!auth.currentUser) {
+      setUnreadNotifications(0);
+      return;
+    }
+    const list = await fetchUserNotifications(auth.currentUser.uid).catch(() => []);
+    setUnreadNotifications(list.filter((n) => !n.read).length);
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -66,22 +120,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!user) {
         setProfile(null);
         setProfileLoading(false);
+        await loadUserExtras(null);
         return;
       }
 
       setProfileLoading(true);
       try {
-        const existing = await fetchUserProfile(user.uid);
+        const [existing] = await Promise.all([
+          fetchUserProfile(user.uid),
+          loadUserExtras(user),
+        ]);
         setProfile(existing);
       } catch {
-        // Error already logged by handleFirestoreError; keep firebaseUser active
         setProfile(null);
       } finally {
         setProfileLoading(false);
       }
     });
     return unsubscribe;
-  }, []);
+  }, [loadUserExtras]);
 
   const signInWithGoogle = useCallback(async (preferredLang: 'en' | 'hi') => {
     const credential = await signInWithPopup(auth, googleProvider);
@@ -90,7 +147,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       preferredLang,
     });
     setProfile(saved);
-  }, []);
+    await loadUserExtras(credential.user);
+  }, [loadUserExtras]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string, preferredLang: 'en' | 'hi') => {
@@ -100,8 +158,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         preferredLang,
       });
       setProfile(saved);
+      await loadUserExtras(credential.user);
     },
-    [],
+    [loadUserExtras],
   );
 
   const signUpWithEmail = useCallback(
@@ -110,6 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email: string;
       password: string;
       role: UserRole;
+      capabilities?: AccountCapability[];
       district?: string;
       preferredLang: 'en' | 'hi';
     }) => {
@@ -122,30 +182,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const saved = await recordUserLogin(credential.user, {
         displayName: input.name.trim(),
         role: input.role,
+        capabilities: input.capabilities,
         district: input.district,
         preferredLang: input.preferredLang,
         provider: 'password',
       });
       setProfile(saved);
+      await loadUserExtras(credential.user);
       try {
         await sendEmailVerification(credential.user);
       } catch {
-        // Non-blocking if email dispatch rate-limited
+        // Non-blocking
       }
     },
-    [],
+    [loadUserExtras],
   );
 
   const saveProfile = useCallback(
     async (updates: {
       displayName: string;
-      role: UserRole;
+      role?: UserRole;
+      capabilities?: AccountCapability[];
+      phone?: string;
       district?: string;
       preferredLang: 'en' | 'hi';
     }) => {
-      if (!profile) {
-        return;
-      }
+      if (!profile) return;
       const saved = await updateUserPreferences(profile, updates);
       setProfile(saved);
     },
@@ -160,6 +222,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     await signOut(auth);
     setProfile(null);
+    setIsAdmin(false);
+    setUserBusinesses([]);
+    setUnreadNotifications(0);
   }, []);
 
   const value = useMemo<AuthContextValue>(
@@ -168,6 +233,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       firebaseUser,
       profile,
       profileLoading,
+      isAdmin,
+      userBusinesses,
+      unreadNotifications,
+      refreshBusinesses,
+      refreshNotifications,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -180,6 +250,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       firebaseUser,
       profile,
       profileLoading,
+      isAdmin,
+      userBusinesses,
+      unreadNotifications,
+      refreshBusinesses,
+      refreshNotifications,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -194,8 +269,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used within AuthProvider');
-  }
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
 }

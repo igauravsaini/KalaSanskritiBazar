@@ -43,7 +43,7 @@ const SECONDARY_CLUSTERS = [
   { district: 'Lucknow', image: STUDIO_IMAGES.lucknowChikankari, stateEn: 'Uttar Pradesh', stateHi: 'उत्तर प्रदेश' },
   { district: 'Kannauj', image: STUDIO_IMAGES.attarFlacon, stateEn: 'Uttar Pradesh', stateHi: 'उत्तर प्रदेश' },
   { district: 'Saharanpur', image: STUDIO_IMAGES.woodBox, stateEn: 'Uttar Pradesh', stateHi: 'उत्तर प्रदेश' },
-  { district: 'Jaipur', image: STUDIO_IMAGES.jaipurPottery, stateEn: 'Rajasthan', stateHi: 'राजस्थान' },
+  { district: 'Bulandshahr', image: STUDIO_IMAGES.khurjaCeramic, stateEn: 'Uttar Pradesh', stateHi: 'उत्तर प्रदेश' },
 ] as const;
 
 export function HomePage() {
@@ -136,7 +136,7 @@ export function HomePage() {
                 {formatNumber(totalDistricts)}
               </p>
               <p className="text-xs sm:text-sm text-[#635A50]">
-                {lang === 'hi' ? 'यूपी व साथी शिल्प जिले' : 'UP & partner craft districts'}
+                {lang === 'hi' ? 'यूपी GI शिल्प जिले' : 'UP GI craft districts'}
               </p>
             </div>
             <div className="space-y-0.5">

@@ -119,14 +119,7 @@ export function ProductDetailPage({ productId }: ProductDetailPageProps) {
   const displayStory = lang === 'hi' ? product.storyHi : product.story;
   const producerName = producer ? (lang === 'hi' ? producer.nameHi : producer.name) : '';
   const districtLabel = getDistrictLabel(product.district, lang, DISTRICT_HINDI_MAP);
-  const stateLabel =
-    product.district === 'Jaipur'
-      ? lang === 'hi'
-        ? 'राजस्थान'
-        : 'Rajasthan'
-      : lang === 'hi'
-        ? 'उत्तर प्रदेश'
-        : 'Uttar Pradesh';
+  const stateLabel = lang === 'hi' ? 'उत्तर प्रदेश' : 'Uttar Pradesh';
   const giNoteText = lang === 'hi' ? product.giNoteHi : product.giNote;
   const saved = isSaved(product.id);
   const compared = isSelected(product.id);

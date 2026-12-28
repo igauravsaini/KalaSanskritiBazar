@@ -42,8 +42,10 @@ export function ProductsPage() {
       ? (rawCat as CraftCategory)
       : null;
   const rawDist = searchParams.get('district');
+  const normalizedDist =
+    rawDist && rawDist.trim().toLowerCase() === 'khurja' ? 'Bulandshahr' : rawDist;
   const selectedDistrict =
-    rawDist && ALL_DISTRICTS.includes(rawDist) ? rawDist : null;
+    normalizedDist && ALL_DISTRICTS.includes(normalizedDist) ? normalizedDist : null;
   const giLogoOnly = searchParams.get('logo') === '1';
   const queryText = (searchParams.get('q') ?? '').trim();
   const sortOption = (searchParams.get('sort') as SortOption) || 'price_asc';
@@ -78,6 +80,8 @@ export function ProductsPage() {
           DISTRICT_HINDI_MAP[item.district] ?? '',
           item.giNote ?? '',
           item.giNoteHi ?? '',
+          item.story ?? '',
+          item.storyHi ?? '',
           producer?.name ?? '',
           producer?.nameHi ?? '',
         ]

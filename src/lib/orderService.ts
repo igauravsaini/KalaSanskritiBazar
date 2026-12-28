@@ -2,13 +2,30 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   query,
+  runTransaction,
   serverTimestamp,
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { releaseReservationAtomic } from './capacityService';
 import { db } from './firebase';
+import { buildNotificationDoc } from './marketplaceService';
 import type { OrderProposalPlan } from '../types/assistant';
+
+export interface SavedAllocationSummary {
+  id: string;
+  orderId: string;
+  productId: string;
+  producerId: string;
+  supplierOwnerUid?: string;
+  quantity: number;
+  unitPriceInr: number;
+  status: 'pending' | 'accepted' | 'declined' | 'released';
+  trackingRef?: string;
+  buyerUid?: string;
+}
 
 export interface SavedOrderSummary {
   id: string;
@@ -22,14 +39,7 @@ export interface SavedOrderSummary {
   neededBy?: string;
   rawText?: string;
   batchCode?: string;
-  allocations: {
-    id: string;
-    productId: string;
-    producerId: string;
-    quantity: number;
-    unitPriceInr: number;
-    status: 'pending' | 'accepted' | 'declined' | 'released';
-  }[];
+  allocations: SavedAllocationSummary[];
 }
 
 function makeCleanId(prefix: string): string {
@@ -37,10 +47,6 @@ function makeCleanId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
-/**
- * Atomically saves a validated, zero-shortfall bulk order proposal to Firestore.
- * Requires a signed-in user and core Firestore-seeded products/producers.
- */
 export async function saveOrderProposalToFirestore(
   plan: OrderProposalPlan,
   ownerId: string,
@@ -108,10 +114,10 @@ export async function fetchUserOrders(ownerId: string): Promise<SavedOrderSummar
   if (!ownerId) return [];
 
   const [ordersSnap, reqsSnap, allocsSnap, batchesSnap] = await Promise.all([
-    getDocs(query(collection(db, 'orders'), where('ownerId', '==', ownerId))),
-    getDocs(query(collection(db, 'requirements'), where('ownerId', '==', ownerId))),
-    getDocs(query(collection(db, 'allocations'), where('ownerId', '==', ownerId))),
-    getDocs(query(collection(db, 'batches'), where('ownerId', '==', ownerId))).catch(() => null),
+    getDocs(query(collection(db, 'orders'), where('ownerId', '==', ownerId), limit(50))),
+    getDocs(query(collection(db, 'requirements'), where('ownerId', '==', ownerId), limit(50))),
+    getDocs(query(collection(db, 'allocations'), where('ownerId', '==', ownerId), limit(100))),
+    getDocs(query(collection(db, 'batches'), where('ownerId', '==', ownerId), limit(50))).catch(() => null),
   ]);
 
   const batchByOrder = new Map<string, string>();
@@ -120,16 +126,11 @@ export async function fetchUserOrders(ownerId: string): Promise<SavedOrderSummar
       const data = d.data();
       const orderId = String(data.orderId ?? '');
       const code = String(data.code ?? d.id);
-      if (orderId && code) {
-        batchByOrder.set(orderId, code);
-      }
+      if (orderId && code) batchByOrder.set(orderId, code);
     });
   }
 
-  const reqMap = new Map<
-    string,
-    { category?: string; deliveryCity?: string; neededBy?: string; rawText?: string }
-  >();
+  const reqMap = new Map<string, { category?: string; deliveryCity?: string; neededBy?: string; rawText?: string }>();
   reqsSnap.forEach((d) => {
     const data = d.data();
     reqMap.set(d.id, {
@@ -140,7 +141,7 @@ export async function fetchUserOrders(ownerId: string): Promise<SavedOrderSummar
     });
   });
 
-  const allocsByOrder = new Map<string, SavedOrderSummary['allocations']>();
+  const allocsByOrder = new Map<string, SavedAllocationSummary[]>();
   allocsSnap.forEach((d) => {
     const data = d.data();
     const orderId = String(data.orderId ?? '');
@@ -148,14 +149,18 @@ export async function fetchUserOrders(ownerId: string): Promise<SavedOrderSummar
     const list = allocsByOrder.get(orderId) ?? [];
     list.push({
       id: d.id,
+      orderId,
       productId: String(data.productId ?? ''),
       producerId: String(data.producerId ?? ''),
+      supplierOwnerUid: typeof data.supplierOwnerUid === 'string' ? data.supplierOwnerUid : undefined,
       quantity: Number(data.quantity ?? 0),
       unitPriceInr: Number(data.unitPriceInr ?? 0),
       status:
         data.status === 'accepted' || data.status === 'declined' || data.status === 'released'
           ? data.status
           : 'pending',
+      trackingRef: typeof data.trackingRef === 'string' ? data.trackingRef : undefined,
+      buyerUid: String(data.ownerId ?? ''),
     });
     allocsByOrder.set(orderId, list);
   });
@@ -192,4 +197,114 @@ export async function fetchUserOrders(ownerId: string): Promise<SavedOrderSummar
 
   summaries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return summaries;
+}
+
+export async function fetchSupplierAllocations(
+  supplierOwnerUid: string,
+): Promise<SavedAllocationSummary[]> {
+  if (!supplierOwnerUid) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'allocations'),
+        where('supplierOwnerUid', '==', supplierOwnerUid),
+        limit(40),
+      ),
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        orderId: String(data.orderId ?? ''),
+        productId: String(data.productId ?? ''),
+        producerId: String(data.producerId ?? ''),
+        supplierOwnerUid: String(data.supplierOwnerUid ?? ''),
+        quantity: Number(data.quantity ?? 0),
+        unitPriceInr: Number(data.unitPriceInr ?? 0),
+        status:
+          data.status === 'accepted' || data.status === 'declined' || data.status === 'released'
+            ? data.status
+            : 'pending',
+        trackingRef: typeof data.trackingRef === 'string' ? data.trackingRef : undefined,
+        buyerUid: String(data.ownerId ?? ''),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Supplier accepts or declines an awarded allocation atomically.
+ * On decline, releases the linked capacity reservation exactly once.
+ */
+export async function respondToAllocationAtomic(input: {
+  allocation: SavedAllocationSummary;
+  decision: 'accepted' | 'declined';
+  trackingRef?: string;
+}): Promise<void> {
+  const allocRef = doc(db, 'allocations', input.allocation.id);
+  const resId = `res-${input.allocation.id}`;
+
+  await runTransaction(db, async (tx) => {
+    const allocSnap = await tx.get(allocRef);
+    if (!allocSnap.exists()) throw new Error('Allocation not found.');
+    const cur = allocSnap.data();
+    if (cur.status !== 'pending') {
+      throw new Error('This allocation has already been answered.');
+    }
+    tx.update(allocRef, {
+      status: input.decision,
+      ...(input.trackingRef?.trim() ? { trackingRef: input.trackingRef.trim().slice(0, 80) } : {}),
+    });
+
+    if (cur.ownerId) {
+      const notifId = `ntf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      tx.set(
+        doc(db, 'notifications', notifId),
+        buildNotificationDoc({
+          recipientUid: String(cur.ownerId),
+          type: input.decision === 'accepted' ? 'allocation_accepted' : 'allocation_declined',
+          titleEn:
+            input.decision === 'accepted'
+              ? 'Supplier accepted your order allocation'
+              : 'Supplier declined an order allocation',
+          titleHi:
+            input.decision === 'accepted'
+              ? 'कारीगर ने आपका ऑर्डर स्वीकार किया'
+              : 'कारीगर ने आवंटन अस्वीकार किया',
+          bodyEn: `${input.allocation.quantity} pcs (${input.allocation.id}).`,
+          bodyHi: `${input.allocation.quantity} नग (${input.allocation.id})।`,
+          entityType: 'order',
+          entityId: input.allocation.orderId,
+        }),
+      );
+    }
+  });
+
+  if (input.decision === 'declined') {
+    await releaseReservationAtomic(resId).catch(() => {});
+  }
+}
+
+/**
+ * Cancels an order and releases every active capacity reservation exactly once.
+ */
+export async function cancelOrderAtomic(order: SavedOrderSummary): Promise<void> {
+  if (order.status === 'confirmed' || order.status === 'cancelled') return;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'orders', order.id), {
+    status: 'cancelled',
+    updatedAt: serverTimestamp(),
+  });
+  for (const alloc of order.allocations) {
+    if (alloc.status === 'pending' || alloc.status === 'accepted') {
+      batch.update(doc(db, 'allocations', alloc.id), { status: 'released' });
+    }
+  }
+  await batch.commit();
+
+  for (const alloc of order.allocations) {
+    await releaseReservationAtomic(`res-${alloc.id}`).catch(() => {});
+  }
 }
