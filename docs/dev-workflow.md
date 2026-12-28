@@ -1,6 +1,6 @@
 # Two-Developer Branch, Preview & Cloud Run Release Workflow
 
-KalasanskritiBazar serves 42 UP GI districts (85+ GI tags), Hero Carousel, Trending, Visual Search + category filters, Retail (1–10) vs Bulk (10+) toggle, up-to-3 Compare bar, Firestore Saved List & Quick Reorder, `/login/buyer` + `/login/producer` role-separated workspaces, `/producer` voice + photo listing, `/p/:code` batch QR, and Sahayak AI from a single Express + Vite server (`server.ts`).
+KalasanskritiBazar serves 42 UP GI districts (82 GI registry entries + 24 UP studio items = 106 total), Hero Carousel, Trending, Visual Search + category filters, Retail (1–10) vs Bulk (10+) toggle, up-to-3 Compare bar, Firestore Saved List & Quick Reorder, `/login/buyer` + `/login/producer` role-separated workspaces, `/producer` voice + photo listing, `/p/:code` batch QR, and Sahayak AI from a single Express + Vite server (`server.ts`).
 
 ## 1. Package Manager & Daily Branch Flow
 

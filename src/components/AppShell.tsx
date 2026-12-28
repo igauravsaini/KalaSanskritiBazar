@@ -27,6 +27,8 @@ import { Link, useRouter } from '../lib/router';
 import { BrandLogo, BrandLogoMark } from './BrandLogo';
 import { CompareBar } from './CompareBar';
 import { ImageSearchModal } from './ImageSearchModal';
+import { PWAInstallButton } from './PWAInstallButton';
+import { PWAStatusBanner } from './PWAStatusBanner';
 import { SahayakChat } from './SahayakChat';
 
 interface SpeechRecLike {
@@ -277,6 +279,7 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                 <span>{lang === 'hi' ? 'तुलना (0)' : 'Compare (0)'}</span>
               </span>
             )}
+            <PWAInstallButton variant="header" />
           </div>
         </div>
       </div>
@@ -574,6 +577,8 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
                 </span>
               </button>
 
+              <PWAInstallButton variant="drawer" />
+
               <p className="text-xs text-[#635A50] leading-relaxed">
                 {t.footerDisclaimer}
               </p>
@@ -688,6 +693,7 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
               <Link to="/login/producer" className="text-[#1F1B18] hover:text-[#9E4B32] transition-colors">
                 {lang === 'hi' ? 'निर्माता लॉगिन' : 'Producer Login'}
               </Link>
+              <PWAInstallButton variant="footer" />
             </nav>
           </div>
           <div className="pt-5 border-t border-[#DDD2C0] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#635A50] leading-relaxed">
@@ -750,6 +756,9 @@ export function AppShell({ children, hideBottomBarOnMobile = false }: AppShellPr
 
       {/* Global Bilingual Sahayak Assistant */}
       <SahayakChat />
+
+      {/* PWA Update Prompt & Offline Connectivity Indicator */}
+      <PWAStatusBanner />
     </div>
   );
 }

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1E2852" />
+    <title>Offline — KalasanskritiBazar</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f6f1e7;
+        color: #1f1b18;
+        font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Devanagari", sans-serif;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .card {
+        max-width: 440px;
+        width: 100%;
+        background: #faf7f1;
+        border: 1px solid #ddd2c0;
+        border-radius: 4px;
+        padding: 28px 24px;
+        text-align: center;
+      }
+      .logo {
+        width: 64px;
+        height: 64px;
+        border-radius: 14px;
+        margin: 0 auto 16px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        color: #1e2852;
+        font-family: Georgia, serif;
+      }
+      p {
+        margin: 0 0 12px;
+        font-size: 14px;
+        line-height: 1.55;
+        color: #635a50;
+      }
+      button {
+        margin-top: 12px;
+        background: #1e2852;
+        color: #faf7f1;
+        border: 0;
+        border-radius: 2px;
+        padding: 12px 20px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        min-height: 44px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img src="/pwa-192x192.png" alt="KalasanskritiBazar" class="logo" />
+      <h1>You're currently offline</h1>
+      <p>
+        KalasanskritiBazar needs a connection to refresh live craft catalogs, orders, and Sahayak AI.
+        Reconnect and retry to continue exploring 42 UP GI &amp; ODOP districts.
+      </p>
+      <p lang="hi">
+        इंटरनेट कनेक्शन उपलब्ध नहीं है। लाइव सूची, ऑर्डर और सहायक AI के लिए कृपया दोबारा जुड़कर पुनः प्रयास करें।
+      </p>
+      <button type="button" onclick="window.location.reload()">Try Again / पुनः प्रयास करें</button>
+    </main>
+  </body>
+</html>

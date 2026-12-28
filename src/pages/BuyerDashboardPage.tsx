@@ -72,6 +72,16 @@ export function BuyerDashboardPage({ requirementId }: { requirementId?: string }
   const [tab, setTab] = useState<BuyerTab>(() => {
     if (requirementId) return 'requirements';
     if (location.pathname.startsWith('/requirements/new')) return 'new';
+    const tabParam = searchParams.get('tab');
+    if (
+      tabParam === 'feed' ||
+      tabParam === 'draft' ||
+      tabParam === 'new' ||
+      tabParam === 'requirements' ||
+      tabParam === 'notifications'
+    ) {
+      return tabParam;
+    }
     return 'feed';
   });
   const [requirements, setRequirements] = useState<MarketplaceRequirement[]>([]);
@@ -111,6 +121,17 @@ export function BuyerDashboardPage({ requirementId }: { requirementId?: string }
       const distParam = searchParams.get('district');
       if (catParam && CATEGORIES.includes(catParam)) setCategory(catParam);
       if (distParam && ALL_DISTRICTS.includes(distParam)) setPreferredDistrict(distParam);
+    } else {
+      const tabParam = searchParams.get('tab');
+      if (
+        tabParam === 'feed' ||
+        tabParam === 'draft' ||
+        tabParam === 'new' ||
+        tabParam === 'requirements' ||
+        tabParam === 'notifications'
+      ) {
+        setTab(tabParam);
+      }
     }
   }, [location.pathname, requirementId, searchParams]);
 

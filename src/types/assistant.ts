@@ -1,4 +1,12 @@
 import type { CraftCategory } from './catalog';
+import type {
+  SahayakDraftItem,
+  SahayakFilters,
+  SahayakIntent,
+  SahayakSuggestedRoute,
+} from '../lib/sahayakSchema';
+
+export type { SahayakDraftItem, SahayakFilters, SahayakIntent, SahayakSuggestedRoute };
 
 export interface AssistantProductCard {
   id: string;
@@ -9,6 +17,7 @@ export interface AssistantProductCard {
   priceInr: number;
   leadDays: number;
   available: number;
+  atp?: number;
   imageUrl: string;
   isGiLogo?: boolean;
   giNote?: string;
@@ -107,6 +116,14 @@ export type AssistantClientAction =
         labelEn: string;
         labelHi: string;
       }>;
+    }
+  | {
+      type: 'suggest_compare';
+      productIds: string[];
+    }
+  | {
+      type: 'suggest_draft';
+      items: SahayakDraftItem[];
     };
 
 export type AssistantErrorCode =
@@ -115,11 +132,26 @@ export type AssistantErrorCode =
   | 'TIMEOUT'
   | 'PROVIDER_ERROR';
 
+export interface AssistantProviderTraceEntry {
+  provider: 'gemini' | 'deepseek';
+  ok: boolean;
+  status?: number;
+  code?: string;
+  latencyMs: number;
+}
+
 export interface AssistantChatResponse {
-  reply?: string;
+  reply: string;
+  intent: SahayakIntent;
+  filters: SahayakFilters;
+  compareIds: string[];
+  draftItems: SahayakDraftItem[];
+  suggestedRoutes: SahayakSuggestedRoute[];
   steps?: AssistantStepBadge[];
   actions?: AssistantClientAction[];
   provider?: 'deepseek' | 'gemini' | 'local';
+  providerTrace?: AssistantProviderTraceEntry[];
+  identifiedItem?: string;
   error?: string;
   errorHi?: string;
   code?: AssistantErrorCode;
