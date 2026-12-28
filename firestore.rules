@@ -33,6 +33,39 @@ service cloud.firestore {
       );
     }
 
+    function memberDocPath(businessId, uid) {
+      return /databases/$(database)/documents/businessMembers/$(businessId + '_' + uid);
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn()
+        && isValidId(businessId)
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isActiveBusinessMember(businessId) {
+      return isSignedIn()
+        && isValidId(businessId)
+        && exists(memberDocPath(businessId, request.auth.uid))
+        && get(memberDocPath(businessId, request.auth.uid)).data.status == 'active';
+    }
+
+    function hasBusinessPermission(businessId, perm) {
+      return isBusinessOwner(businessId)
+        || (
+          isActiveBusinessMember(businessId)
+          && (
+            get(memberDocPath(businessId, request.auth.uid)).data.memberRole == 'owner' ||
+            (
+              'permissions' in get(memberDocPath(businessId, request.auth.uid)).data &&
+              perm in get(memberDocPath(businessId, request.auth.uid)).data.permissions
+            )
+          )
+        )
+        || isAdmin();
+    }
+
     function isValidCategory(cat) {
       return cat in ['brass', 'metal', 'glass', 'wood', 'perfume', 'pottery', 'textile', 'stone', 'food', 'music', 'leather', 'craft'];
     }
@@ -64,7 +97,7 @@ service cloud.firestore {
       return data.keys().hasAll(['businessId', 'ownerUid', 'businessType', 'displayName', 'slug', 'publicDescription', 'categories', 'district', 'state', 'supplierRole', 'publicVerificationSummary', 'profileStatus', 'updatedAt'])
         && data.businessId is string && isValidId(data.businessId)
         && isValidId(data.ownerUid)
-        && data.businessType in ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'producer_group', 'exporter']
+        && data.businessType in ['artisan', 'manufacturer', 'wholesaler', 'distributor', 'retailer', 'cooperative', 'producer_group', 'shg', 'fpo', 'exporter']
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
         && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80
         && data.publicDescription is string && data.publicDescription.size() <= 1000
@@ -95,6 +128,8 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 32
         && data.email is string && data.email.size() <= 180
         && data.contactPreference in ['platform_only', 'phone', 'email']
+        && (!('documentRefs' in data) || (data.documentRefs is list && data.documentRefs.size() <= 30))
+        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 30))
         && data.updatedAt is timestamp;
     }
 
@@ -143,10 +178,13 @@ service cloud.firestore {
         && data.committedQuantity is int && data.committedQuantity >= 0 && data.committedQuantity <= 100000
         && data.reservedQuantity is int && data.reservedQuantity >= 0 && data.reservedQuantity <= 100000
         && data.availableToPromise is int && data.availableToPromise >= 0 && data.availableToPromise <= 200000
+        && (data.reservedQuantity + data.committedQuantity) <= (data.readyStock + data.monthlyProductionCapacity)
+        && data.availableToPromise == (data.readyStock + data.monthlyProductionCapacity - data.committedQuantity - data.reservedQuantity)
         && data.leadDays is int && data.leadDays >= 1 && data.leadDays <= 365
         && data.available is int && data.available >= 0 && data.available <= 200000
         && data.capacityUpdatedAt is timestamp
         && data.listingStatus in ['draft', 'pending', 'active', 'rejected', 'paused', 'archived']
+        && (!('lastReservationId' in data) || isValidId(data.lastReservationId))
         && data.isSampleData == false;
     }
 
@@ -177,7 +215,7 @@ service cloud.firestore {
     function isValidOrder(data) {
       return data.keys().hasAll(['requirementId', 'status', 'totalInr', 'totalQuantity', 'ownerId', 'createdAt', 'updatedAt'])
         && isValidId(data.requirementId)
-        && data.status in ['proposed', 'accepted', 'confirmed', 'cancelled']
+        && data.status in ['proposed', 'pending_supplier_acceptance', 'accepted', 'partially_fulfilled', 'confirmed', 'in_production', 'ready_for_dispatch', 'dispatched', 'delivered', 'cancelled']
         && data.totalInr is int && data.totalInr >= 0 && data.totalInr <= 1000000000
         && data.totalQuantity is int && data.totalQuantity >= 1 && data.totalQuantity <= 100000
         && isValidId(data.ownerId)
@@ -192,7 +230,7 @@ service cloud.firestore {
         && isValidId(data.producerId)
         && data.quantity is int && data.quantity >= 1 && data.quantity <= 100000
         && data.unitPriceInr is int && data.unitPriceInr >= 1 && data.unitPriceInr <= 1000000
-        && data.status in ['pending', 'accepted', 'declined', 'released']
+        && data.status in ['pending', 'accepted', 'declined', 'in_production', 'ready_for_dispatch', 'dispatched', 'delivered', 'released', 'cancelled', 'delayed', 'disputed']
         && isValidId(data.ownerId)
         && data.createdAt is timestamp;
     }
@@ -203,23 +241,32 @@ service cloud.firestore {
         && data.code is string && data.code.size() >= 6 && data.code.size() <= 64 && data.code.matches('^[A-Z0-9\\-]+$')
         && isValidCategory(data.category)
         && isValidDistrictText(data.district)
-        && data.verification == 'Not Yet Verified'
+        && data.verification in ['Not Yet Verified', 'Pending Review']
         && isValidId(data.ownerId)
+        && (!('supplierOwnerUid' in data) || isValidId(data.supplierOwnerUid))
+        && (!('businessId' in data) || isValidId(data.businessId))
         && data.createdAt is timestamp;
     }
 
     // Strict allowlist: NEVER permits buyerUid, ownerId, orderId, phone, email, address, or internal prices.
     function isValidPublicPassport(data) {
       return data.keys().hasAll(['publicCode', 'batchNumber', 'productName', 'category', 'productTypes', 'originDistrict', 'originState', 'businessPublicName', 'verificationLabels', 'verificationScopeNote', 'isSampleData', 'updatedAt'])
-        && data.keys().hasOnly(['publicCode', 'batchNumber', 'productName', 'productNameHi', 'category', 'productTypes', 'imageUrl', 'originDistrict', 'originState', 'productionLocation', 'businessId', 'businessPublicName', 'productionPeriod', 'story', 'giName', 'giRegistrationRef', 'registeredProprietor', 'authorisedUserLabel', 'verificationLabels', 'verificationScopeNote', 'reviewedAt', 'isSampleData', 'updatedAt', 'createdAt'])
+        && data.keys().hasOnly(['publicCode', 'batchNumber', 'productName', 'productNameHi', 'category', 'productTypes', 'imageUrl', 'originDistrict', 'originState', 'productionLocation', 'businessId', 'businessPublicName', 'productionPeriod', 'story', 'giName', 'giRegistrationRef', 'registeredProprietor', 'authorisedUserLabel', 'status', 'verificationLabels', 'verificationScopeNote', 'verificationDate', 'reviewedAt', 'evidenceRefs', 'isSampleData', 'updatedAt', 'createdAt'])
         && data.publicCode is string && data.publicCode.size() >= 6 && data.publicCode.size() <= 64 && data.publicCode.matches('^[A-Z0-9\\-]+$')
         && data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 140
         && isValidCategory(data.category)
         && isValidDistrictText(data.originDistrict)
         && data.businessPublicName is string && data.businessPublicName.size() >= 2 && data.businessPublicName.size() <= 120
+        && (!('status' in data) || data.status in ['active', 'revoked'])
         && data.verificationLabels is list && data.verificationLabels.size() >= 1 && data.verificationLabels.size() <= 8
         && data.verificationScopeNote is string && data.verificationScopeNote.size() <= 400
+        && (!('evidenceRefs' in data) || (data.evidenceRefs is list && data.evidenceRefs.size() <= 10))
         && data.updatedAt is timestamp;
+    }
+
+    // Clients can ONLY publish unverified or pending_review labels on passport creation.
+    function hasOnlyUnverifiedPassportLabels(data) {
+      return data.verificationLabels.hasOnly(['not_verified', 'pending_review']);
     }
 
     function isValidBusinessPost(data) {
@@ -237,6 +284,100 @@ service cloud.firestore {
         && data.status in ['draft', 'published']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'actorUid', 'type', 'titleEn', 'titleHi', 'bodyEn', 'bodyHi', 'entityType', 'entityId', 'read', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'actorUid', 'type', 'titleEn', 'titleHi', 'bodyEn', 'bodyHi', 'entityType', 'entityId', 'read', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && isValidId(data.actorUid)
+        && data.type in ['rfq_invited', 'quote_received', 'quote_revised', 'quote_withdrawn', 'quote_clarification', 'quote_awarded', 'allocation_accepted', 'allocation_declined', 'order_status', 'passport_status', 'verification_status']
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 140
+        && data.titleHi is string && data.titleHi.size() >= 1 && data.titleHi.size() <= 180
+        && data.bodyEn is string && data.bodyEn.size() <= 320
+        && data.bodyHi is string && data.bodyHi.size() <= 360
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 40
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.read == false
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCapacityLedger(data) {
+      return data.keys().hasAll(['productId', 'businessId', 'actorUid', 'eventType', 'deltaReserved', 'deltaCommitted', 'resultingReadyStock', 'resultingMonthlyCapacity', 'resultingReserved', 'resultingCommitted', 'resultingAtp', 'createdAt'])
+        && data.keys().hasOnly(['productId', 'businessId', 'actorUid', 'eventType', 'deltaReserved', 'deltaCommitted', 'resultingReadyStock', 'resultingMonthlyCapacity', 'resultingReserved', 'resultingCommitted', 'resultingAtp', 'reservationId', 'orderId', 'note', 'createdAt'])
+        && isValidId(data.productId)
+        && isValidId(data.businessId)
+        && isValidId(data.actorUid)
+        && data.eventType in ['hold', 'confirm', 'release', 'expire', 'owner_adjustment']
+        && data.deltaReserved is int
+        && data.deltaCommitted is int
+        && data.resultingReadyStock is int && data.resultingReadyStock >= 0
+        && data.resultingMonthlyCapacity is int && data.resultingMonthlyCapacity >= 0
+        && data.resultingReserved is int && data.resultingReserved >= 0
+        && data.resultingCommitted is int && data.resultingCommitted >= 0
+        && data.resultingAtp is int && data.resultingAtp >= 0
+        && (!('reservationId' in data) || isValidId(data.reservationId))
+        && (!('orderId' in data) || isValidId(data.orderId))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVerificationReview(data) {
+      return data.keys().hasAll(['entityType', 'entityId', 'reviewerUid', 'decision', 'reason', 'evidenceRefs', 'newStatus', 'createdAt'])
+        && data.keys().hasOnly(['entityType', 'entityId', 'reviewerUid', 'decision', 'reason', 'evidenceRefs', 'previousStatus', 'newStatus', 'createdAt'])
+        && data.entityType in ['business', 'gi_claim', 'product', 'passport', 'report']
+        && isValidId(data.entityId)
+        && isValidId(data.reviewerUid)
+        && data.decision is string && data.decision.size() >= 2 && data.decision.size() <= 60
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 500
+        && data.evidenceRefs is list && data.evidenceRefs.size() <= 10
+        && data.newStatus is string && data.newStatus.size() >= 2 && data.newStatus.size() <= 60
+        && data.createdAt is timestamp;
+    }
+
+    // Validates that a buyer's product capacity update is cryptographically bound to a real
+    // capacityReservations transition written in the exact same Firestore transaction.
+    function isValidAtomicReservationProductUpdate(productId) {
+      let resId = incoming().lastReservationId;
+      let resPath = /databases/$(database)/documents/capacityReservations/$(resId);
+      let afterRes = getAfter(resPath).data;
+      let priorExists = exists(resPath);
+      let qty = afterRes.quantity;
+      return isValidId(resId)
+        && afterRes.productId == productId
+        && (afterRes.buyerUid == request.auth.uid || afterRes.producerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_capacity') || isAdmin())
+        && (
+          // New hold created by buyer/admin
+          (!priorExists
+            && afterRes.status == 'held'
+            && afterRes.buyerUid == request.auth.uid
+            && incoming().reservedQuantity == existing().reservedQuantity + qty
+            && incoming().committedQuantity == existing().committedQuantity
+          ) ||
+          // Confirm held -> confirmed by supplier/member/admin
+          (priorExists
+            && get(resPath).data.status == 'held'
+            && afterRes.status == 'confirmed'
+            && (afterRes.producerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_orders') || isAdmin())
+            && incoming().reservedQuantity == (existing().reservedQuantity - qty >= 0 ? existing().reservedQuantity - qty : 0)
+            && incoming().committedQuantity == existing().committedQuantity + qty
+          ) ||
+          // Release or expire held/confirmed reservation
+          (priorExists
+            && get(resPath).data.status in ['held', 'confirmed']
+            && afterRes.status in ['released', 'expired']
+            && (
+              (get(resPath).data.status == 'held'
+                && incoming().reservedQuantity == (existing().reservedQuantity - qty >= 0 ? existing().reservedQuantity - qty : 0)
+                && incoming().committedQuantity == existing().committedQuantity
+              ) ||
+              (get(resPath).data.status == 'confirmed'
+                && incoming().reservedQuantity == existing().reservedQuantity
+                && incoming().committedQuantity == (existing().committedQuantity - qty >= 0 ? existing().committedQuantity - qty : 0)
+              )
+            )
+          )
+        );
     }
 
     // ---- Admins Registry (Console-managed, never client-writable) ----
@@ -289,6 +430,7 @@ service cloud.firestore {
       allow get: if isValidId(businessId) && (
         existing().profileStatus == 'approved' ||
         (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        isActiveBusinessMember(businessId) ||
         isAdmin()
       );
       allow list: if resource.data.profileStatus == 'approved' ||
@@ -320,9 +462,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---- Business Private PII (Owner & Admin only) ----
+    // ---- Business Private PII (Owner, permitted member & Admin only) ----
     match /businessPrivate/{businessId} {
-      allow get: if isSignedIn() && isValidId(businessId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(businessId) && (
+        existing().ownerUid == request.auth.uid ||
+        hasBusinessPermission(businessId, 'view_private') ||
+        isAdmin()
+      );
       allow list: if isAdmin();
       allow create: if isSignedIn()
         && isValidId(businessId)
@@ -332,29 +478,59 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(businessId)
         && isValidBusinessPrivate(incoming())
-        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && (existing().ownerUid == request.auth.uid || hasBusinessPermission(businessId, 'manage_documents') || isAdmin())
         && incoming().ownerUid == existing().ownerUid
+        && incoming().businessId == existing().businessId
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
-    // ---- Business Membership ----
+    // ---- Business Membership (Strictly bound to business owner verification) ----
     match /businessMembers/{memberId} {
-      allow get, list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isSignedIn()
-        && isValidId(memberId)
-        && incoming().uid == request.auth.uid
-        && incoming().memberRole == 'owner'
-        && incoming().status == 'active'
-        && incoming().createdAt == request.time;
-      allow update, delete: if isAdmin();
+      allow get, list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isBusinessOwner(resource.data.businessId) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(memberId) && (
+        (
+          // Owner self-registration strictly verified against the business created in the same batch/transaction
+          memberId == incoming().businessId + '_' + request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().memberRole == 'owner'
+          && incoming().status == 'active'
+          && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+        ) || (
+          // Business owner or admin inviting a non-owner member
+          (isBusinessOwner(incoming().businessId) || isAdmin())
+          && memberId == incoming().businessId + '_' + incoming().uid
+          && incoming().memberRole in ['manager', 'inventory_manager', 'order_manager', 'viewer']
+          && incoming().status in ['invited', 'active']
+          && incoming().invitedBy == request.auth.uid
+          && incoming().createdAt == request.time
+        )
+      );
+      allow update: if isSignedIn() && isValidId(memberId) && (
+        isAdmin() ||
+        (
+          isBusinessOwner(existing().businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().uid == existing().uid
+          && existing().memberRole != 'owner'
+          && incoming().memberRole in ['manager', 'inventory_manager', 'order_manager', 'viewer']
+          && incoming().status in ['active', 'invited', 'revoked']
+        )
+      );
+      allow delete: if isAdmin();
     }
 
-    // ---- Owner-Only Workshop Posts & Updates ----
+    // ---- Owner & Permitted Member Workshop Posts ----
     match /businessPosts/{postId} {
       allow get: if isValidId(postId) && (
         existing().status == 'published' ||
         (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        hasBusinessPermission(existing().businessId, 'manage_posts') ||
         isAdmin()
       );
       allow list: if resource.data.status == 'published' ||
@@ -366,18 +542,18 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid || isAdmin());
+        && hasBusinessPermission(incoming().businessId, 'manage_posts');
       allow update: if isSignedIn()
         && isValidId(postId)
         && isValidBusinessPost(incoming())
-        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && (existing().ownerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_posts') || isAdmin())
         && incoming().ownerUid == existing().ownerUid
         && incoming().businessId == existing().businessId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isSignedIn()
         && isValidId(postId)
-        && (existing().ownerUid == request.auth.uid || isAdmin());
+        && (existing().ownerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_posts') || isAdmin());
     }
 
     // ---- Sample Producers ----
@@ -391,12 +567,13 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // ---- Products (Live seller products + backward-compatible sample catalog) ----
+    // ---- Products (Hardened ownership, business RBAC, and atomic reservation coupling) ----
     match /products/{productId} {
       allow get: if isValidId(productId) && (
         existing().isSampleData == true ||
         existing().listingStatus == 'active' ||
         (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        hasBusinessPermission(existing().businessId, 'manage_products') ||
         isAdmin()
       );
       allow list: if resource.data.isSampleData == true ||
@@ -410,15 +587,14 @@ service cloud.firestore {
           && incoming().capacityUpdatedAt == request.time
         ) || (
           isValidLiveProduct(incoming())
-          && incoming().ownerUid == request.auth.uid
+          && hasBusinessPermission(incoming().businessId, 'manage_products')
+          && incoming().ownerUid == get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid
           && incoming().listingStatus in ['draft', 'pending']
           && incoming().committedQuantity == 0
           && incoming().reservedQuantity == 0
           && incoming().capacityUpdatedAt == request.time
         )
       );
-      // Fixed ownership check: sample updates bound to creator/admin; live updates bound to owner/admin
-      // or atomic capacity reservations touching strictly inventory counters.
       allow update: if isSignedIn() && isValidId(productId) && (
         (
           existing().isSampleData == true
@@ -431,19 +607,31 @@ service cloud.firestore {
         ) || (
           existing().isSampleData == false
           && isValidLiveProduct(incoming())
-          && existing().ownerUid == request.auth.uid
+          && (existing().ownerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_products') || hasBusinessPermission(existing().businessId, 'manage_capacity'))
           && incoming().ownerUid == existing().ownerUid
           && incoming().businessId == existing().businessId
+          && (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy)
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && (!('giClaimId' in existing()) || incoming().giClaimId == existing().giClaimId)
+          && incoming().isSampleData == existing().isSampleData
           && incoming().listingStatus in ['draft', 'pending', 'paused', 'archived']
+          && incoming().committedQuantity == existing().committedQuantity
+          && incoming().reservedQuantity == existing().reservedQuantity
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameHi', 'priceInr', 'leadDays', 'story', 'storyHi', 'listingStatus', 'readyStock', 'monthlyProductionCapacity', 'availableToPromise', 'available', 'capacityUpdatedAt', 'updatedAt'])
         ) || (
+          // Strictly atomic reservation-coupled inventory counter mutation (zero open writes!)
           existing().isSampleData == false
           && isValidLiveProduct(incoming())
           && incoming().ownerUid == existing().ownerUid
+          && incoming().businessId == existing().businessId
+          && incoming().isSampleData == existing().isSampleData
           && incoming().capacityUpdatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['reservedQuantity', 'committedQuantity', 'availableToPromise', 'available', 'capacityUpdatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reservedQuantity', 'committedQuantity', 'availableToPromise', 'available', 'capacityUpdatedAt', 'lastReservationId'])
+          && isValidAtomicReservationProductUpdate(productId)
         ) || (
           isAdmin()
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().businessId == existing().businessId
           && incoming().diff(existing()).affectedKeys().hasOnly(['listingStatus', 'updatedAt'])
         )
       );
@@ -452,9 +640,14 @@ service cloud.firestore {
 
     // ---- GI Record Claims ----
     match /giClaims/{claimId} {
-      allow get, list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        hasBusinessPermission(resource.data.businessId, 'manage_gi_claims') ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(claimId)
+        && hasBusinessPermission(incoming().businessId, 'manage_gi_claims')
         && incoming().ownerUid == request.auth.uid
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
@@ -532,18 +725,27 @@ service cloud.firestore {
         && incoming().status == 'submitted'
         && incoming().quantityOffered is int && incoming().quantityOffered >= 1 && incoming().quantityOffered <= 100000
         && incoming().unitPriceInr is int && incoming().unitPriceInr >= 1 && incoming().unitPriceInr <= 1000000
+        && incoming().moq is int && incoming().moq >= 1 && incoming().moq <= incoming().quantityOffered
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isValidId(quoteId) && (
         (
           existing().buyerUid == request.auth.uid
           && incoming().submittedByUid == existing().submittedByUid
+          && incoming().unitPriceInr == existing().unitPriceInr
+          && incoming().quantityOffered == existing().quantityOffered
+          && incoming().businessId == existing().businessId
+          && incoming().requirementId == existing().requirementId
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'buyerClarificationNote', 'updatedAt'])
           && incoming().status in ['awarded', 'partially_awarded', 'rejected', 'clarification_requested']
+          && existing().status in ['submitted', 'revised', 'clarification_requested']
         ) || (
           existing().submittedByUid == request.auth.uid
           && incoming().buyerUid == existing().buyerUid
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          && incoming().businessId == existing().businessId
+          && incoming().requirementId == existing().requirementId
+          && existing().status in ['submitted', 'revised', 'clarification_requested']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revision', 'quantityOffered', 'unitPriceInr', 'subtotalInr', 'shippingEstimateInr', 'leadDays', 'moq', 'validUntil', 'notes', 'updatedAt'])
           && incoming().status in ['withdrawn', 'revised']
         ) || isAdmin()
       );
@@ -558,7 +760,7 @@ service cloud.firestore {
         && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().ownerId == request.auth.uid
-        && incoming().status == 'proposed'
+        && incoming().status in ['proposed', 'pending_supplier_acceptance']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
@@ -569,15 +771,19 @@ service cloud.firestore {
         && incoming().requirementId == existing().requirementId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'totalInr', 'totalQuantity', 'updatedAt'])
         && (
-          (existing().status == 'proposed' && incoming().status in ['accepted', 'cancelled']) ||
-          (existing().status == 'accepted' && incoming().status in ['confirmed', 'cancelled'])
+          (existing().status in ['proposed', 'pending_supplier_acceptance'] && incoming().status in ['accepted', 'partially_fulfilled', 'confirmed', 'cancelled']) ||
+          (existing().status in ['accepted', 'partially_fulfilled'] && incoming().status in ['confirmed', 'in_production', 'cancelled']) ||
+          (existing().status == 'confirmed' && incoming().status in ['in_production', 'ready_for_dispatch', 'dispatched']) ||
+          (existing().status == 'in_production' && incoming().status in ['ready_for_dispatch', 'dispatched']) ||
+          (existing().status == 'ready_for_dispatch' && incoming().status in ['dispatched', 'delivered']) ||
+          (existing().status == 'dispatched' && incoming().status == 'delivered')
         );
       allow delete: if false;
     }
 
-    // ---- Allocations ----
+    // ---- Allocations (STRICT: Buyer can NEVER mark an allocation accepted or fulfilled!) ----
     match /allocations/{allocationId} {
       allow get, list: if isSignedIn() && (
         resource.data.ownerId == request.auth.uid ||
@@ -592,59 +798,145 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isSignedIn()
         && isValidId(allocationId)
-        && (existing().ownerId == request.auth.uid || existing().supplierOwnerUid == request.auth.uid || isAdmin())
         && incoming().orderId == existing().orderId
         && incoming().productId == existing().productId
         && incoming().producerId == existing().producerId
         && incoming().ownerId == existing().ownerId
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingRef'])
+        && incoming().quantity == existing().quantity
+        && incoming().unitPriceInr == existing().unitPriceInr
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingRef', 'updatedAt'])
         && (
-          (existing().status == 'pending' && incoming().status in ['accepted', 'declined', 'released']) ||
-          (existing().status == 'accepted' && incoming().status == 'released')
+          // Supplier / business order manager transitions
+          (
+            (existing().supplierOwnerUid == request.auth.uid || hasBusinessPermission(existing().producerId, 'manage_orders'))
+            && (
+              (existing().status == 'pending' && incoming().status in ['accepted', 'declined']) ||
+              (existing().status == 'accepted' && incoming().status in ['in_production', 'ready_for_dispatch', 'delayed', 'disputed']) ||
+              (existing().status == 'delayed' && incoming().status in ['in_production', 'ready_for_dispatch', 'disputed']) ||
+              (existing().status == 'in_production' && incoming().status in ['ready_for_dispatch', 'delayed', 'disputed']) ||
+              (existing().status == 'ready_for_dispatch' && incoming().status in ['dispatched', 'delayed', 'disputed']) ||
+              (existing().status == 'dispatched' && incoming().status in ['delivered', 'disputed'])
+            )
+          ) ||
+          // Buyer may ONLY release/cancel pending or accepted allocations, confirm delivery, or raise dispute
+          (
+            existing().ownerId == request.auth.uid
+            && (
+              (existing().status in ['pending', 'accepted', 'delayed'] && incoming().status in ['released', 'cancelled']) ||
+              (existing().status in ['accepted', 'in_production', 'ready_for_dispatch', 'dispatched', 'delivered'] && incoming().status == 'disputed') ||
+              (existing().status == 'dispatched' && incoming().status == 'delivered')
+            )
+          ) ||
+          isAdmin()
         );
       allow delete: if false;
     }
 
-    // ---- Capacity Reservations ----
+    // ---- Capacity Reservations (Scoped to buyer, producer, business member, or admin) ----
     match /capacityReservations/{reservationId} {
-      allow get, list: if isSignedIn();
+      allow get, list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.producerUid == request.auth.uid ||
+        isActiveBusinessMember(resource.data.businessId) ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(reservationId)
+        && incoming().buyerUid == request.auth.uid
+        && isValidId(incoming().producerUid)
+        && isValidId(incoming().businessId)
+        && isValidId(incoming().productId)
+        && isValidId(incoming().orderId)
+        && isValidId(incoming().allocationId)
+        && incoming().idempotencyKey is string && incoming().idempotencyKey.size() >= 1 && incoming().idempotencyKey.size() <= 128
         && incoming().status == 'held'
         && incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 100000
+        && incoming().expiresAt is timestamp
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(reservationId)
+        && (
+          existing().buyerUid == request.auth.uid ||
+          existing().producerUid == request.auth.uid ||
+          hasBusinessPermission(existing().businessId, 'manage_capacity') ||
+          isAdmin()
+        )
         && incoming().quantity == existing().quantity
         && incoming().productId == existing().productId
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().producerUid == existing().producerUid
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().updatedAt == request.time
         && (
-          (existing().status == 'held' && incoming().status in ['confirmed', 'released', 'expired']) ||
+          (existing().status == 'held' && incoming().status == 'confirmed' && (existing().producerUid == request.auth.uid || hasBusinessPermission(existing().businessId, 'manage_orders') || isAdmin())) ||
+          (existing().status == 'held' && incoming().status in ['released', 'expired']) ||
           (existing().status == 'confirmed' && incoming().status == 'released')
         );
       allow delete: if false;
     }
 
-    // ---- Private Batch Records & Append-Only Traceability Events ----
+    // ---- Append-Only Capacity Ledger ----
+    match /capacityLedger/{entryId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.actorUid == request.auth.uid ||
+        hasBusinessPermission(resource.data.businessId, 'manage_capacity') ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && isValidCapacityLedger(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // ---- Private Batch Records (Participant & Admin ONLY — zero public read!) ----
     match /batches/{batchId} {
-      allow get: if isValidId(batchId);
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(batchId) && (
+        existing().ownerId == request.auth.uid ||
+        existing().supplierOwnerUid == request.auth.uid ||
+        ('businessId' in existing() && isActiveBusinessMember(existing().businessId)) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.supplierOwnerUid == request.auth.uid ||
+        isAdmin()
+      );
       allow create: if isSignedIn()
         && isValidId(batchId)
         && isValidBatch(incoming())
-        && incoming().ownerId == request.auth.uid
+        && (incoming().ownerId == request.auth.uid || incoming().supplierOwnerUid == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time;
       allow update, delete: if false;
 
+      // Operational batch events — participant & assigned supplier write only
       match /events/{eventId} {
-        allow get, list: if isValidId(batchId) && isValidId(eventId);
+        allow get, list: if isSignedIn() && isValidId(batchId) && (
+          get(/databases/$(database)/documents/batches/$(batchId)).data.ownerId == request.auth.uid ||
+          get(/databases/$(database)/documents/batches/$(batchId)).data.supplierOwnerUid == request.auth.uid ||
+          isAdmin()
+        );
         allow create: if isSignedIn()
           && isValidId(batchId)
           && isValidId(eventId)
           && incoming().batchCode == batchId
+          && incoming().actorUid == request.auth.uid
+          && incoming().eventType in ['batch_created', 'production_started', 'production_completed', 'quality_check', 'packaging', 'dispatched', 'delivered', 'correction']
           && incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 400
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && (
+            (exists(/databases/$(database)/documents/batches/$(batchId)) && (
+              get(/databases/$(database)/documents/batches/$(batchId)).data.ownerId == request.auth.uid ||
+              get(/databases/$(database)/documents/batches/$(batchId)).data.supplierOwnerUid == request.auth.uid
+            )) ||
+            (existsAfter(/databases/$(database)/documents/batches/$(batchId)) && (
+              getAfter(/databases/$(database)/documents/batches/$(batchId)).data.ownerId == request.auth.uid ||
+              getAfter(/databases/$(database)/documents/batches/$(batchId)).data.supplierOwnerUid == request.auth.uid
+            )) ||
+            isAdmin()
+          );
         allow update, delete: if false;
       }
     }
@@ -657,21 +949,68 @@ service cloud.firestore {
         && isValidId(publicCode)
         && isValidPublicPassport(incoming())
         && incoming().publicCode == publicCode
-        && incoming().updatedAt == request.time;
-      allow update: if isSignedIn()
-        && isValidId(publicCode)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+        && (
+          isAdmin() ||
+          (
+            hasOnlyUnverifiedPassportLabels(incoming())
+            && (!('status' in incoming()) || incoming().status == 'active')
+            && !('reviewedAt' in incoming())
+            && !('verificationDate' in incoming())
+          )
+        );
+      allow update: if isSignedIn() && isValidId(publicCode) && (
+        (
+          isAdmin()
+          && incoming().publicCode == existing().publicCode
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verificationLabels', 'verificationScopeNote', 'verificationDate', 'reviewedAt', 'evidenceRefs', 'updatedAt'])
+        ) || (
+          (
+            (exists(/databases/$(database)/documents/batches/$(publicCode)) && (
+              get(/databases/$(database)/documents/batches/$(publicCode)).data.supplierOwnerUid == request.auth.uid ||
+              get(/databases/$(database)/documents/batches/$(publicCode)).data.ownerId == request.auth.uid
+            ))
+          )
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
+        )
+      );
       allow delete: if false;
+
+      // Sanitized public milestone timeline under publicPassports/{publicCode}/events
+      match /events/{eventId} {
+        allow get, list: if isValidId(publicCode);
+        allow create: if isSignedIn()
+          && isValidId(publicCode)
+          && isValidId(eventId)
+          && incoming().batchCode == publicCode
+          && incoming().actorUid == request.auth.uid
+          && incoming().eventType in ['batch_created', 'production_started', 'production_completed', 'quality_check', 'packaging', 'dispatched', 'delivered', 'correction']
+          && incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 400
+          && incoming().createdAt == request.time
+          && (
+            (exists(/databases/$(database)/documents/batches/$(publicCode)) && (
+              get(/databases/$(database)/documents/batches/$(publicCode)).data.ownerId == request.auth.uid ||
+              get(/databases/$(database)/documents/batches/$(publicCode)).data.supplierOwnerUid == request.auth.uid
+            )) ||
+            (existsAfter(/databases/$(database)/documents/batches/$(publicCode)) && (
+              getAfter(/databases/$(database)/documents/batches/$(publicCode)).data.ownerId == request.auth.uid ||
+              getAfter(/databases/$(database)/documents/batches/$(publicCode)).data.supplierOwnerUid == request.auth.uid
+            )) ||
+            isAdmin()
+          );
+        allow update, delete: if false;
+      }
     }
 
-    // ---- In-App Notifications ----
+    // ---- In-App Notifications (Strict actor identity & allowlist) ----
     match /notifications/{notificationId} {
       allow get, list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(notificationId)
-        && incoming().recipientUid is string && isValidId(incoming().recipientUid)
-        && incoming().read == false
+        && isValidNotification(incoming())
+        && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if isSignedIn()
         && isValidId(notificationId)
@@ -691,8 +1030,21 @@ service cloud.firestore {
         && incoming().status == 'open'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && incoming().status in ['open', 'under_review', 'resolved', 'dismissed']
+        && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // ---- Immutable Verification Reviews (Admin-only evidence log) ----
+    match /verificationReviews/{reviewId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(reviewId)
+        && isValidVerificationReview(incoming())
+        && incoming().reviewerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // ---- Immutable Admin Audit Logs ----

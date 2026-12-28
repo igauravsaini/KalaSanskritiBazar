@@ -1,28 +1,53 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Award, CheckCircle2, ClipboardList, Flag, Loader2, ShieldAlert, ShieldCheck, Store } from 'lucide-react';
+import {
+  Award,
+  Ban,
+  CheckCircle2,
+  ClipboardList,
+  Flag,
+  Loader2,
+  QrCode,
+  ShieldAlert,
+  ShieldCheck,
+  Store,
+} from 'lucide-react';
 import { StatusText } from '../components/StatusText';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { fetchBatchesForAdmin, type BatchRecord } from '../lib/batchService';
 import { fetchAllBusinessesForAdmin } from '../lib/businessService';
 import { formatShortDate } from '../lib/format';
 import { fetchAllLiveProductsForAdmin } from '../lib/marketplaceProductService';
 import {
   adminModerateProduct,
+  adminResolveReport,
   adminReviewBusiness,
   adminReviewGiClaim,
+  adminUpdatePassportStatus,
   fetchAuditLogsForAdmin,
   fetchGiClaimsForAdmin,
   fetchReportsForAdmin,
+  fetchVerificationReviewsForAdmin,
 } from '../lib/marketplaceService';
+import { Link } from '../lib/router';
 import type { Product } from '../types/catalog';
 import type {
   AuditLogEntry,
   BusinessPublicProfile,
   GiClaim,
   ModerationReport,
+  VerificationReview,
 } from '../types/marketplace';
 
-type AdminTab = 'overview' | 'businesses' | 'gi_claims' | 'products' | 'reports' | 'audit';
+type AdminTab =
+  | 'overview'
+  | 'businesses'
+  | 'gi_claims'
+  | 'products'
+  | 'passports'
+  | 'reports'
+  | 'reviews'
+  | 'audit';
 
 export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }) {
   const { lang } = useLanguage();
@@ -31,10 +56,14 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
   const [businesses, setBusinesses] = useState<BusinessPublicProfile[]>([]);
   const [claims, setClaims] = useState<GiClaim[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [reports, setReports] = useState<ModerationReport[]>([]);
+  const [reviews, setReviews] = useState<VerificationReview[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [reasonNote, setReasonNote] = useState('');
+  const [evidenceInput, setEvidenceInput] = useState('');
+  const [confirmRevokeCode, setConfirmRevokeCode] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,17 +73,21 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
     setLoading(true);
     setError(null);
     try {
-      const [b, c, p, r, a] = await Promise.all([
+      const [b, c, p, bt, r, rv, a] = await Promise.all([
         fetchAllBusinessesForAdmin().catch(() => []),
         fetchGiClaimsForAdmin().catch(() => []),
         fetchAllLiveProductsForAdmin().catch(() => []),
+        fetchBatchesForAdmin().catch(() => []),
         fetchReportsForAdmin().catch(() => []),
+        fetchVerificationReviewsForAdmin().catch(() => []),
         fetchAuditLogsForAdmin().catch(() => []),
       ]);
       setBusinesses(b);
       setClaims(c);
       setProducts(p);
+      setBatches(bt);
       setReports(r);
+      setReviews(rv);
       setAuditLogs(a);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin queues.');
@@ -91,9 +124,17 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
     { id: 'businesses', en: `Businesses (${businesses.length})`, hi: `व्यवसाय (${businesses.length})` },
     { id: 'gi_claims', en: `GI Claims (${claims.length})`, hi: `GI दावे (${claims.length})` },
     { id: 'products', en: `Products (${products.length})`, hi: `उत्पाद (${products.length})` },
+    { id: 'passports', en: `Passports (${batches.length})`, hi: `पासपोर्ट (${batches.length})` },
     { id: 'reports', en: `Reports (${reports.length})`, hi: `रिपोर्ट (${reports.length})` },
+    { id: 'reviews', en: `Reviews (${reviews.length})`, hi: `समीक्षा (${reviews.length})` },
     { id: 'audit', en: 'Audit Log', hi: 'ऑडिट लॉग' },
   ];
+
+  const parsedEvidence = evidenceInput
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 10);
 
   const handleBusinessDecision = async (
     biz: BusinessPublicProfile,
@@ -113,9 +154,11 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
         identityVerified: newStatus === 'approved',
         businessVerified: newStatus === 'approved',
         producerVerified: newStatus === 'approved' && biz.supplierRole !== 'distributor',
+        evidenceRefs: parsedEvidence,
       });
       setMessage(`Updated ${biz.displayName} → ${newStatus}`);
       setReasonNote('');
+      setEvidenceInput('');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed.');
@@ -157,9 +200,11 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
         reviewerUid: firebaseUser.uid,
         newStatus,
         reason: reasonNote.trim() || `GI claim marked ${newStatus}.`,
+        evidenceRefs: parsedEvidence,
       });
       setMessage(`GI Claim ${claimId} → ${newStatus}`);
       setReasonNote('');
+      setEvidenceInput('');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed.');
@@ -168,9 +213,70 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
     }
   };
 
+  const handlePassportDecision = async (
+    code: string,
+    mode: 'verify_batch' | 'revoke',
+  ) => {
+    if (!firebaseUser) return;
+    setBusyId(code);
+    setError(null);
+    setMessage(null);
+    try {
+      await adminUpdatePassportStatus({
+        publicCode: code,
+        reviewerUid: firebaseUser.uid,
+        status: mode === 'revoke' ? 'revoked' : 'active',
+        verificationLabels:
+          mode === 'revoke'
+            ? ['not_verified']
+            : ['seller_identity_verified', 'batch_records_reviewed'],
+        scopeNote:
+          reasonNote.trim() ||
+          (mode === 'revoke'
+            ? 'Revoked by platform reviewer.'
+            : 'Batch records and seller identity reviewed. GI status remains separate.'),
+        evidenceRefs: parsedEvidence,
+      });
+      setConfirmRevokeCode(null);
+      setMessage(`Passport ${code} → ${mode === 'revoke' ? 'revoked' : 'reviewed'}`);
+      setReasonNote('');
+      setEvidenceInput('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Passport update failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReportDecision = async (
+    reportId: string,
+    newStatus: 'resolved' | 'dismissed' | 'under_review',
+  ) => {
+    if (!firebaseUser) return;
+    setBusyId(reportId);
+    setError(null);
+    setMessage(null);
+    try {
+      await adminResolveReport({
+        reportId,
+        reviewerUid: firebaseUser.uid,
+        newStatus,
+        resolutionNote: reasonNote.trim() || `Marked ${newStatus} by reviewer.`,
+      });
+      setMessage(`Report ${reportId} → ${newStatus}`);
+      setReasonNote('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Report update failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <header className="border-b border-[#DDD2C0] pb-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+      <header className="border-b border-[#DDD2C0] pb-4 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3">
         <div>
           <p className="text-[11px] uppercase tracking-[0.14em] text-[#9E4B32] font-semibold">
             {lang === 'hi' ? 'सत्यापन एवं निगरानी' : 'Verification & Moderation'}
@@ -179,13 +285,20 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
             {lang === 'hi' ? 'व्यवस्थापक कंसोल' : 'Admin & Verifier Console'}
           </h1>
         </div>
-        <div className="w-full sm:w-80">
+        <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
           <input
             type="text"
             value={reasonNote}
             onChange={(e) => setReasonNote(e.target.value)}
-            placeholder={lang === 'hi' ? 'समीक्षा कारण / नोट लिखें...' : 'Optional review note / reason...'}
-            className="w-full min-h-[42px] px-3 bg-[#FAF7F1] border border-[#DDD2C0] rounded-sm text-sm"
+            placeholder={lang === 'hi' ? 'समीक्षा कारण / नोट...' : 'Review note / reason...'}
+            className="w-full sm:w-64 min-h-[42px] px-3 bg-[#FAF7F1] border border-[#DDD2C0] rounded-sm text-sm"
+          />
+          <input
+            type="text"
+            value={evidenceInput}
+            onChange={(e) => setEvidenceInput(e.target.value)}
+            placeholder={lang === 'hi' ? 'साक्ष्य संदर्भ (कॉमा से)' : 'Evidence refs (comma-sep)'}
+            className="w-full sm:w-56 min-h-[42px] px-3 bg-[#FAF7F1] border border-[#DDD2C0] rounded-sm text-sm"
           />
         </div>
       </header>
@@ -219,11 +332,12 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
           <span>Loading live queues...</span>
         </div>
       ) : tab === 'overview' ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           {[
             { icon: Store, label: 'Business Applications', value: businesses.length },
             { icon: Award, label: 'GI Claims Queue', value: claims.length },
             { icon: ClipboardList, label: 'Live Seller Listings', value: products.length },
+            { icon: QrCode, label: 'Batch Passports', value: batches.length },
             { icon: Flag, label: 'Open Reports', value: reports.filter((r) => r.status === 'open').length },
           ].map((stat) => (
             <div key={stat.label} className="bg-[#FAF7F1] border border-[#DDD2C0] p-5 space-y-2">
@@ -362,18 +476,132 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
             ))
           )}
         </div>
+      ) : tab === 'passports' ? (
+        <div className="space-y-3">
+          {batches.length === 0 ? (
+            <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">No batch passports recorded yet.</p>
+          ) : (
+            batches.map((b) => (
+              <div key={b.code} className="bg-[#FAF7F1] border border-[#DDD2C0] p-5 space-y-3">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs uppercase tracking-[0.08em] text-[#9A7434] font-semibold">
+                      {b.category} · {b.district} · {b.verification}
+                    </p>
+                    <h2 className="font-display text-xl font-semibold text-[#1F1B18] tabular-nums">{b.code}</h2>
+                    <Link
+                      to={`/p/${encodeURIComponent(b.code)}`}
+                      className="text-xs text-[#1E2852] underline"
+                    >
+                      Open public QR passport →
+                    </Link>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === b.code}
+                      onClick={() => void handlePassportDecision(b.code, 'verify_batch')}
+                      className="min-h-[40px] px-3 bg-[#1E2852] text-[#FAF7F1] text-xs font-semibold rounded-sm cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Mark batch reviewed</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeCode(b.code)}
+                      className="min-h-[40px] px-3 border border-[#9E2F26] text-[#9E2F26] text-xs font-semibold rounded-sm cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Revoke</span>
+                    </button>
+                  </div>
+                </div>
+                {confirmRevokeCode === b.code && (
+                  <div className="bg-[#FAF0EE] border border-[#9E2F26] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#1F1B18]">
+                      Revoke public passport <strong>{b.code}</strong>? Visitors scanning this QR will see a revoked warning.
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === b.code}
+                        onClick={() => void handlePassportDecision(b.code, 'revoke')}
+                        className="min-h-[36px] px-3 bg-[#9E2F26] text-white font-semibold rounded-sm cursor-pointer"
+                      >
+                        Confirm Revoke
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeCode(null)}
+                        className="min-h-[36px] px-3 border border-[#DDD2C0] bg-[#FAF7F1] rounded-sm cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       ) : tab === 'reports' ? (
         <div className="space-y-3">
           {reports.length === 0 ? (
             <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">No reports filed.</p>
           ) : (
             reports.map((rpt) => (
-              <div key={rpt.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-1">
-                <p className="text-xs uppercase tracking-[0.08em] text-[#9E4B32] font-semibold">
-                  {rpt.entityType} · {rpt.entityId} · {rpt.status}
-                </p>
-                <p className="text-sm font-medium text-[#1F1B18]">{rpt.reason}</p>
-                <p className="text-xs text-[#635A50]">{rpt.details}</p>
+              <div key={rpt.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs uppercase tracking-[0.08em] text-[#9E4B32] font-semibold">
+                    {rpt.entityType} · {rpt.entityId} · {rpt.status}
+                  </p>
+                  <p className="text-sm font-medium text-[#1F1B18]">{rpt.reason}</p>
+                  <p className="text-xs text-[#635A50]">{rpt.details}</p>
+                  {rpt.resolutionNote && (
+                    <p className="text-xs text-[#2F6F4E]">Resolution: {rpt.resolutionNote}</p>
+                  )}
+                </div>
+                {rpt.status !== 'resolved' && rpt.status !== 'dismissed' && (
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === rpt.id}
+                      onClick={() => void handleReportDecision(rpt.id, 'resolved')}
+                      className="min-h-[38px] px-3 bg-[#2F6F4E] text-white text-xs font-semibold rounded-sm cursor-pointer"
+                    >
+                      Resolve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === rpt.id}
+                      onClick={() => void handleReportDecision(rpt.id, 'dismissed')}
+                      className="min-h-[38px] px-3 border border-[#DDD2C0] text-[#635A50] text-xs font-semibold rounded-sm cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      ) : tab === 'reviews' ? (
+        <div className="bg-[#FAF7F1] border border-[#DDD2C0] divide-y divide-[#ECE4D6]">
+          {reviews.length === 0 ? (
+            <p className="p-6 text-sm text-[#635A50]">No immutable verification review records yet.</p>
+          ) : (
+            reviews.map((rv) => (
+              <div key={rv.id} className="p-4 text-xs flex flex-col sm:flex-row sm:justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-[#1E2852] uppercase">
+                    {rv.entityType}/{rv.entityId} → {rv.newStatus}
+                  </span>
+                  <p className="text-[#1F1B18] mt-0.5">{rv.reason}</p>
+                  {rv.evidenceRefs.length > 0 && (
+                    <p className="text-[#635A50] mt-0.5">Refs: {rv.evidenceRefs.join(', ')}</p>
+                  )}
+                </div>
+                <span className="text-[#635A50] tabular-nums shrink-0">{formatShortDate(rv.createdAt, lang)}</span>
               </div>
             ))
           )}

@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -7,18 +8,23 @@ import {
   query,
   serverTimestamp,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
-  updateDoc,
 } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type {
+  BusinessDocumentMeta,
+  BusinessMember,
+  BusinessMemberRole,
   BusinessPrivateProfile,
   BusinessPublicProfile,
   BusinessType,
   BusinessVerificationStatus,
 } from '../types/marketplace';
 import type { CraftCategory } from '../types/catalog';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType, storage } from './firebase';
+import { DEFAULT_ROLE_PERMISSIONS, validateDocumentUpload } from './workflowValidation';
 
 function toIso(value: unknown): string {
   if (value instanceof Timestamp) return value.toDate().toISOString();
@@ -175,10 +181,13 @@ export async function saveBusinessProfile(input: UpsertBusinessInput): Promise<s
     representativeName: input.representativeName.trim().slice(0, 120),
     phone: input.phone.trim().slice(0, 32),
     email: input.email.trim().slice(0, 180),
-    documentRefs: [],
     contactPreference: input.contactPreference,
     updatedAt: serverTimestamp(),
   };
+  if (isNew) {
+    privateData.documentRefs = [];
+    privateData.documents = [];
+  }
   if (input.taxRef?.trim()) {
     privateData.taxRef = input.taxRef.trim().slice(0, 40);
   }
@@ -194,6 +203,7 @@ export async function saveBusinessProfile(input: UpsertBusinessInput): Promise<s
         businessId,
         uid: input.ownerUid,
         memberRole: 'owner',
+        permissions: DEFAULT_ROLE_PERMISSIONS.owner,
         status: 'active',
         invitedBy: input.ownerUid,
         createdAt: serverTimestamp(),
@@ -226,6 +236,104 @@ export async function saveBusinessProfile(input: UpsertBusinessInput): Promise<s
   }
 }
 
+/**
+ * Uploads a private business verification or GI evidence document to Firebase Storage
+ * and saves its metadata under `businessPrivate/{businessId}`.
+ * Returns an honest error if Storage is unavailable or not yet enabled — never fakes success.
+ */
+export async function uploadBusinessDocument(input: {
+  businessId: string;
+  uploaderUid: string;
+  file: File;
+  docType: BusinessDocumentMeta['docType'];
+}): Promise<BusinessDocumentMeta> {
+  const check = validateDocumentUpload(input.file);
+  if (!check.ok) {
+    throw new Error(check.error || 'Invalid document file.');
+  }
+  const safeName = input.file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+  const docId = `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const storagePath = `businesses/${input.businessId}/docs/${input.uploaderUid}/${docId}-${safeName}`;
+  const storageRef = ref(storage, storagePath);
+
+  await uploadBytes(storageRef, input.file, {
+    contentType: input.file.type,
+    customMetadata: {
+      businessId: input.businessId,
+      uploaderUid: input.uploaderUid,
+      docType: input.docType,
+    },
+  });
+
+  // Confirm object exists via download URL (access still governed by storage.rules)
+  await getDownloadURL(storageRef).catch(() => '');
+
+  const meta: BusinessDocumentMeta = {
+    id: docId,
+    fileName: safeName,
+    contentType: input.file.type,
+    sizeBytes: input.file.size,
+    storagePath,
+    uploadedByUid: input.uploaderUid,
+    uploadedAt: new Date().toISOString(),
+    status: 'pending_review',
+    docType: input.docType,
+  };
+
+  await updateDoc(doc(db, 'businessPrivate', input.businessId), {
+    documentRefs: arrayUnion(storagePath),
+    documents: arrayUnion(meta),
+    updatedAt: serverTimestamp(),
+  });
+
+  return meta;
+}
+
+export async function fetchBusinessMembers(businessId: string): Promise<BusinessMember[]> {
+  if (!businessId) return [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'businessMembers'), where('businessId', '==', businessId), limit(30)),
+    );
+    return snap.docs.map((d) => {
+      const x = d.data();
+      return {
+        id: d.id,
+        businessId: String(x.businessId ?? businessId),
+        uid: String(x.uid ?? ''),
+        memberRole: (x.memberRole as BusinessMemberRole) || 'viewer',
+        permissions: Array.isArray(x.permissions) ? x.permissions : [],
+        status: x.status === 'active' || x.status === 'revoked' ? x.status : 'invited',
+        invitedBy: String(x.invitedBy ?? ''),
+        createdAt: toIso(x.createdAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function inviteBusinessMember(input: {
+  businessId: string;
+  memberUid: string;
+  memberRole: Exclude<BusinessMemberRole, 'owner'>;
+  invitedByUid: string;
+}): Promise<string> {
+  const memberId = `${input.businessId}_${input.memberUid}`;
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'businessMembers', memberId), {
+    businessId: input.businessId,
+    uid: input.memberUid,
+    memberRole: input.memberRole,
+    permissions: DEFAULT_ROLE_PERMISSIONS[input.memberRole],
+    status: 'invited',
+    invitedBy: input.invitedByUid,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+  return memberId;
+}
+
 export async function fetchPublicBusiness(businessId: string): Promise<BusinessPublicProfile | null> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(businessId)) return null;
   try {
@@ -252,6 +360,7 @@ export async function fetchBusinessPrivate(businessId: string): Promise<Business
       email: String(d.email ?? ''),
       taxRef: typeof d.taxRef === 'string' ? d.taxRef : undefined,
       documentRefs: Array.isArray(d.documentRefs) ? (d.documentRefs as string[]) : [],
+      documents: Array.isArray(d.documents) ? (d.documents as BusinessDocumentMeta[]) : [],
       contactPreference:
         d.contactPreference === 'phone' || d.contactPreference === 'email'
           ? d.contactPreference

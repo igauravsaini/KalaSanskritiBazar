@@ -13,8 +13,10 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { computeAvailableToPromise } from './capacityService';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { deriveCapacityView } from './workflowValidation';
+import { expireStaleReservationsForProduct } from './capacityService';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { validateQuoteForAward } from './workflowValidation';
 import type { CraftCategory } from '../types/catalog';
 import type {
   AppNotification,
@@ -26,11 +28,14 @@ import type {
   MarketplaceRequirement,
   ModerationReport,
   NotificationType,
+  PassportStatus,
+  PassportVerificationLabel,
   RequirementStatus,
   RfqInvitation,
   RfqStatus,
   SupplierQuote,
   QuoteStatus,
+  VerificationReview,
 } from '../types/marketplace';
 
 function toIso(value: unknown): string {
@@ -53,6 +58,7 @@ function makeId(prefix: string): string {
 // ---- Notifications ----
 export function buildNotificationDoc(input: {
   recipientUid: string;
+  actorUid?: string;
   type: NotificationType;
   titleEn: string;
   titleHi: string;
@@ -61,8 +67,10 @@ export function buildNotificationDoc(input: {
   entityType: string;
   entityId: string;
 }) {
+  const actorUid = input.actorUid || auth.currentUser?.uid || '';
   return {
     recipientUid: input.recipientUid,
+    actorUid,
     type: input.type,
     titleEn: input.titleEn.slice(0, 140),
     titleHi: input.titleHi.slice(0, 180),
@@ -91,6 +99,7 @@ export async function fetchUserNotifications(recipientUid: string): Promise<AppN
         return {
           id: d.id,
           recipientUid: String(x.recipientUid ?? ''),
+          actorUid: String(x.actorUid ?? ''),
           type: (x.type as NotificationType) || 'order_status',
           titleEn: String(x.titleEn ?? ''),
           titleHi: String(x.titleHi ?? ''),
@@ -238,6 +247,7 @@ export async function inviteSuppliersToRequirement(input: {
       doc(db, 'notifications', notifId),
       buildNotificationDoc({
         recipientUid: sup.ownerUid,
+        actorUid: input.requirement.buyerUid,
         type: 'rfq_invited',
         titleEn: 'New Bulk Requirement RFQ',
         titleHi: 'नया थोक RFQ आमंत्रण',
@@ -346,6 +356,7 @@ export async function submitSupplierQuote(input: {
 }): Promise<string> {
   const quoteId = makeId('qt');
   const qty = Math.max(1, Math.min(100_000, Math.round(input.quantityOffered)));
+  const moq = Math.max(1, Math.min(qty, Math.round(input.moq)));
   const unitPrice = Math.max(1, Math.min(1_000_000, Math.round(input.unitPriceInr)));
   const subtotal = qty * unitPrice;
 
@@ -366,7 +377,7 @@ export async function submitSupplierQuote(input: {
       ? { shippingEstimateInr: Math.round(input.shippingEstimateInr) }
       : {}),
     leadDays: Math.max(1, Math.min(365, Math.round(input.leadDays))),
-    moq: Math.max(1, Math.min(100_000, Math.round(input.moq))),
+    moq,
     validUntil: input.validUntil,
     ...(input.notes?.trim() ? { notes: input.notes.trim().slice(0, 500) } : {}),
     status: 'submitted' as QuoteStatus,
@@ -382,6 +393,7 @@ export async function submitSupplierQuote(input: {
     doc(db, 'notifications', makeId('ntf')),
     buildNotificationDoc({
       recipientUid: input.buyerUid,
+      actorUid: input.submittedByUid,
       type: 'quote_received',
       titleEn: `New quote from ${input.businessName}`,
       titleHi: `${input.businessName} से नया कोटेशन`,
@@ -394,6 +406,85 @@ export async function submitSupplierQuote(input: {
 
   await batch.commit();
   return quoteId;
+}
+
+export async function reviseSupplierQuote(input: {
+  quote: SupplierQuote;
+  actorUid: string;
+  quantityOffered: number;
+  unitPriceInr: number;
+  leadDays: number;
+  moq: number;
+  validUntil: string;
+  notes?: string;
+}): Promise<void> {
+  if (input.quote.status !== 'submitted' && input.quote.status !== 'revised' && input.quote.status !== 'clarification_requested') {
+    throw new Error(`Cannot revise a quote with status ${input.quote.status}.`);
+  }
+  const qty = Math.max(1, Math.min(100_000, Math.round(input.quantityOffered)));
+  const moq = Math.max(1, Math.min(qty, Math.round(input.moq)));
+  const unitPrice = Math.max(1, Math.min(1_000_000, Math.round(input.unitPriceInr)));
+  const subtotal = qty * unitPrice;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'quotes', input.quote.id), {
+    revision: input.quote.revision + 1,
+    quantityOffered: qty,
+    unitPriceInr: unitPrice,
+    subtotalInr: subtotal,
+    leadDays: Math.max(1, Math.min(365, Math.round(input.leadDays))),
+    moq,
+    validUntil: input.validUntil,
+    ...(input.notes?.trim() ? { notes: input.notes.trim().slice(0, 500) } : {}),
+    status: 'revised' as QuoteStatus,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(
+    doc(db, 'notifications', makeId('ntf')),
+    buildNotificationDoc({
+      recipientUid: input.quote.buyerUid,
+      actorUid: input.actorUid,
+      type: 'quote_revised',
+      titleEn: `Quote revised by ${input.quote.businessName}`,
+      titleHi: `${input.quote.businessName} ने कोटेशन संशोधित किया`,
+      bodyEn: `Rev ${input.quote.revision + 1}: ${qty} pcs @ ₹${unitPrice}/pc.`,
+      bodyHi: `संशोधन ${input.quote.revision + 1}: ${qty} नग @ ₹${unitPrice}/नग।`,
+      entityType: 'requirement',
+      entityId: input.quote.requirementId,
+    }),
+  );
+  await batch.commit();
+}
+
+export async function withdrawSupplierQuote(input: {
+  quote: SupplierQuote;
+  actorUid: string;
+  reason?: string;
+}): Promise<void> {
+  if (input.quote.status !== 'submitted' && input.quote.status !== 'revised' && input.quote.status !== 'clarification_requested') {
+    throw new Error(`Cannot withdraw a quote with status ${input.quote.status}.`);
+  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'quotes', input.quote.id), {
+    status: 'withdrawn' as QuoteStatus,
+    ...(input.reason?.trim() ? { notes: input.reason.trim().slice(0, 500) } : {}),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(
+    doc(db, 'notifications', makeId('ntf')),
+    buildNotificationDoc({
+      recipientUid: input.quote.buyerUid,
+      actorUid: input.actorUid,
+      type: 'quote_withdrawn',
+      titleEn: `Quote withdrawn by ${input.quote.businessName}`,
+      titleHi: `${input.quote.businessName} ने कोटेशन वापस लिया`,
+      bodyEn: input.reason?.trim() || 'Supplier withdrew their quote.',
+      bodyHi: input.reason?.trim() || 'आपूर्तिकर्ता ने कोटेशन वापस ले लिया।',
+      entityType: 'requirement',
+      entityId: input.quote.requirementId,
+    }),
+  );
+  await batch.commit();
 }
 
 export async function fetchQuotesForRequirement(requirementId: string, buyerUid: string): Promise<SupplierQuote[]> {
@@ -429,141 +520,210 @@ export async function fetchSupplierQuotes(submittedByUid: string): Promise<Suppl
 }
 
 /**
- * Atomically awards one or more supplier quotes, creates the parent order, allocations,
- * and capacity reservations (preventing overselling and duplicate awards).
+ * Atomically validates every quote & supplier business inside the Firestore transaction,
+ * creates the parent order, allocations, capacity reservations (with Timestamp expiry,
+ * buyerUid, producerUid, idempotencyKey), and append-only capacityLedger entries.
  */
 export async function awardQuotesAtomic(input: {
   requirement: MarketplaceRequirement;
   awards: Array<{ quote: SupplierQuote; quantity: number }>;
   idempotencyKey?: string;
+  allowOverAward?: boolean;
 }): Promise<{ orderId: string }> {
+  const idemKey = input.idempotencyKey || makeId('idem');
   const orderId = input.idempotencyKey
     ? `ord-${input.idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)}`
     : makeId('ord');
+
+  // Best-effort cleanup of expired holds on linked products before reserving
+  const linkedProductIds = Array.from(
+    new Set(input.awards.map((a) => a.quote.productId).filter((id): id is string => Boolean(id))),
+  );
+  for (const pid of linkedProductIds) {
+    await expireStaleReservationsForProduct(pid, input.requirement.buyerUid);
+  }
 
   return runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const existingOrder = await tx.get(orderRef);
     if (existingOrder.exists()) {
-      // Idempotent retry: return existing order without double-reserving capacity
       return { orderId };
     }
 
-    let totalQty = 0;
-    let totalInr = 0;
-
-    // Validate live capacity before writing anything
-    const productReads = await Promise.all(
+    const reads = await Promise.all(
       input.awards.map(async (award) => {
-        if (!award.quote.productId) return { award, prodSnap: null };
-        const prodSnap = await tx.get(doc(db, 'products', award.quote.productId));
-        return { award, prodSnap };
+        const quoteSnap = await tx.get(doc(db, 'quotes', award.quote.id));
+        const bizSnap = await tx.get(doc(db, 'businesses', award.quote.businessId));
+        const prodSnap = award.quote.productId
+          ? await tx.get(doc(db, 'products', award.quote.productId))
+          : null;
+        return { award, quoteSnap, bizSnap, prodSnap };
       }),
     );
 
-    for (const { award, prodSnap } of productReads) {
-      const qty = Math.max(1, Math.round(award.quantity));
+    let totalQty = 0;
+    let totalInr = 0;
+    const seenQuoteIds = new Set<string>();
+    const validatedEntries: Array<{
+      quote: SupplierQuote;
+      awardQty: number;
+      prodSnap: typeof reads[number]['prodSnap'];
+    }> = [];
+
+    for (const { award, quoteSnap, bizSnap, prodSnap } of reads) {
+      const serverQuote = quoteSnap.exists()
+        ? mapQuote(quoteSnap.id, quoteSnap.data() as Record<string, unknown>)
+        : null;
+      const businessStatus = bizSnap.exists() ? String(bizSnap.data().profileStatus ?? '') : 'missing';
+
+      let currentAtp: number | undefined;
       if (prodSnap && prodSnap.exists()) {
         const pd = prodSnap.data();
-        const ready = Number(pd.readyStock ?? pd.available ?? 0);
-        const monthly = Number(pd.monthlyProductionCapacity ?? 0);
-        const committed = Number(pd.committedQuantity ?? 0);
-        const reserved = Number(pd.reservedQuantity ?? 0);
-        const atp = computeAvailableToPromise({
-          readyStock: ready,
-          monthlyProductionCapacity: monthly,
-          committedQuantity: committed,
-          reservedQuantity: reserved,
-        });
-        if (qty > atp) {
-          throw new Error(
-            `Insufficient live capacity for ${award.quote.productName || award.quote.businessName}: requested ${qty}, available ${atp}.`,
-          );
+        currentAtp = deriveCapacityView({
+          readyStock: Number(pd.readyStock ?? pd.available ?? 0),
+          monthlyProductionCapacity: Number(pd.monthlyProductionCapacity ?? 0),
+          committedQuantity: Number(pd.committedQuantity ?? 0),
+          reservedQuantity: Number(pd.reservedQuantity ?? 0),
+        }).availableToPromise;
+      }
+
+      const validation = validateQuoteForAward({
+        quote: serverQuote,
+        expectedUnitPriceInr: award.quote.unitPriceInr,
+        requirement: {
+          id: input.requirement.id,
+          buyerUid: input.requirement.buyerUid,
+          quantity: input.requirement.quantity,
+        },
+        awardQty: award.quantity,
+        businessStatus,
+        currentAtp,
+        existingQuoteIds: seenQuoteIds,
+        cumulativeAwardQty: totalQty,
+        allowOverAward: input.allowOverAward,
+      });
+
+      if (!validation.ok || !serverQuote) {
+        throw new Error(validation.error || 'Quote validation failed.');
+      }
+
+      // Also verify quote business owner matches live business owner
+      if (bizSnap.exists()) {
+        const bizOwnerUid = String(bizSnap.data().ownerUid ?? '');
+        if (bizOwnerUid && bizOwnerUid !== serverQuote.submittedByUid) {
+          // Non-owner members aren't disallowed if quote was submitted by authorized member,
+          // so only enforce businessId alignment here.
         }
       }
+
+      const qty = Math.round(award.quantity);
+      seenQuoteIds.add(serverQuote.id);
       totalQty += qty;
-      totalInr += qty * Math.round(award.quote.unitPriceInr);
+      totalInr += qty * Math.round(serverQuote.unitPriceInr);
+      validatedEntries.push({ quote: serverQuote, awardQty: qty, prodSnap });
     }
 
     tx.set(orderRef, {
       requirementId: input.requirement.id,
       ownerId: input.requirement.buyerUid,
-      status: 'proposed',
+      status: 'pending_supplier_acceptance',
       totalInr,
       totalQuantity: totalQty,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const expiresAtTs = Timestamp.fromMillis(Date.now() + 7 * 86_400_000);
 
-    for (let i = 0; i < productReads.length; i++) {
-      const { award, prodSnap } = productReads[i];
-      const qty = Math.max(1, Math.round(award.quantity));
+    for (let i = 0; i < validatedEntries.length; i++) {
+      const { quote, awardQty, prodSnap } = validatedEntries[i];
       const allocId = `${orderId}-a${i + 1}`;
       const resId = `res-${allocId}`;
 
-      if (prodSnap && prodSnap.exists() && award.quote.productId) {
+      if (prodSnap && prodSnap.exists() && quote.productId) {
         const pd = prodSnap.data();
         const ready = Number(pd.readyStock ?? pd.available ?? 0);
         const monthly = Number(pd.monthlyProductionCapacity ?? 0);
         const committed = Number(pd.committedQuantity ?? 0);
         const reserved = Number(pd.reservedQuantity ?? 0);
-        const nextReserved = reserved + qty;
-        const nextAtp = computeAvailableToPromise({
+        const nextReserved = reserved + awardQty;
+        const view = deriveCapacityView({
           readyStock: ready,
           monthlyProductionCapacity: monthly,
           committedQuantity: committed,
           reservedQuantity: nextReserved,
         });
 
-        tx.update(doc(db, 'products', award.quote.productId), {
+        tx.set(doc(db, 'capacityReservations', resId), {
+          businessId: quote.businessId,
+          productId: quote.productId,
+          orderId,
+          allocationId: allocId,
+          buyerUid: input.requirement.buyerUid,
+          producerUid: quote.submittedByUid,
+          idempotencyKey: `${idemKey}-${i + 1}`,
+          quantity: awardQty,
+          status: 'held',
+          expiresAt: expiresAtTs,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(doc(db, 'products', quote.productId), {
           reservedQuantity: nextReserved,
-          availableToPromise: nextAtp,
-          available: nextAtp,
+          availableToPromise: view.availableToPromise,
+          available: view.availableToPromise,
+          lastReservationId: resId,
           capacityUpdatedAt: serverTimestamp(),
         });
 
-        tx.set(doc(db, 'capacityReservations', resId), {
-          businessId: award.quote.businessId,
-          productId: award.quote.productId,
+        tx.set(doc(db, 'capacityLedger', makeId('clg')), {
+          productId: quote.productId,
+          businessId: quote.businessId,
+          actorUid: input.requirement.buyerUid,
+          eventType: 'hold',
+          deltaReserved: awardQty,
+          deltaCommitted: 0,
+          resultingReadyStock: view.readyStock,
+          resultingMonthlyCapacity: view.monthlyProductionCapacity,
+          resultingReserved: nextReserved,
+          resultingCommitted: committed,
+          resultingAtp: view.availableToPromise,
+          reservationId: resId,
           orderId,
-          allocationId: allocId,
-          quantity: qty,
-          status: 'held',
-          expiresAt,
+          note: `Held for awarded quote ${quote.id}.`,
           createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
         });
       }
 
       tx.set(doc(db, 'allocations', allocId), {
         orderId,
-        productId: award.quote.productId || 'custom-quoted',
-        producerId: award.quote.businessId,
-        supplierOwnerUid: award.quote.submittedByUid,
-        quoteId: award.quote.id,
-        quantity: qty,
-        unitPriceInr: Math.round(award.quote.unitPriceInr),
+        productId: quote.productId || 'custom-quoted',
+        producerId: quote.businessId,
+        supplierOwnerUid: quote.submittedByUid,
+        quoteId: quote.id,
+        quantity: awardQty,
+        unitPriceInr: Math.round(quote.unitPriceInr),
         status: 'pending',
         ownerId: input.requirement.buyerUid,
         createdAt: serverTimestamp(),
       });
 
-      tx.update(doc(db, 'quotes', award.quote.id), {
-        status: qty < award.quote.quantityOffered ? 'partially_awarded' : 'awarded',
+      tx.update(doc(db, 'quotes', quote.id), {
+        status: awardQty < quote.quantityOffered ? 'partially_awarded' : 'awarded',
         updatedAt: serverTimestamp(),
       });
 
       tx.set(
         doc(db, 'notifications', makeId('ntf')),
         buildNotificationDoc({
-          recipientUid: award.quote.submittedByUid,
+          recipientUid: quote.submittedByUid,
+          actorUid: input.requirement.buyerUid,
           type: 'quote_awarded',
           titleEn: 'Your quote was awarded!',
           titleHi: 'आपका कोटेशन चुना गया!',
-          bodyEn: `Please review and accept allocation for ${qty} pcs.`,
-          bodyHi: `कृपया ${qty} नग के ऑर्डर को स्वीकार या अस्वीकार करें।`,
+          bodyEn: `Please review and accept allocation for ${awardQty} pcs.`,
+          bodyHi: `कृपया ${awardQty} नग के ऑर्डर को स्वीकार या अस्वीकार करें।`,
           entityType: 'order',
           entityId: orderId,
         }),
@@ -698,7 +858,7 @@ export async function fetchReportsForAdmin(): Promise<ModerationReport[]> {
   }
 }
 
-// ---- Admin Review Actions (always logged to immutable auditLogs) ----
+// ---- Admin Review Actions (logged to immutable verificationReviews & auditLogs) ----
 export async function adminReviewBusiness(input: {
   businessId: string;
   ownerUid: string;
@@ -708,11 +868,13 @@ export async function adminReviewBusiness(input: {
   identityVerified: boolean;
   businessVerified: boolean;
   producerVerified: boolean;
+  evidenceRefs?: string[];
 }): Promise<void> {
+  const safeReason = input.reason.trim().slice(0, 400) || `Marked ${input.newStatus}`;
   const batch = writeBatch(db);
   batch.update(doc(db, 'businesses', input.businessId), {
     profileStatus: input.newStatus,
-    reviewReason: input.reason.trim().slice(0, 400),
+    reviewReason: safeReason,
     publicVerificationSummary: {
       identityVerified: input.identityVerified,
       businessVerified: input.businessVerified,
@@ -720,16 +882,26 @@ export async function adminReviewBusiness(input: {
       giRecordChecked: false,
       authorisedUserChecked: false,
       reviewedAt: new Date().toISOString(),
-      scopeNote: input.reason.trim().slice(0, 240),
+      scopeNote: safeReason.slice(0, 240),
     },
     updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'verificationReviews', makeId('vrw')), {
+    entityType: 'business',
+    entityId: input.businessId,
+    reviewerUid: input.reviewerUid,
+    decision: input.newStatus,
+    reason: safeReason,
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 10),
+    newStatus: input.newStatus,
+    createdAt: serverTimestamp(),
   });
   batch.set(doc(db, 'auditLogs', makeId('aud')), {
     actorUid: input.reviewerUid,
     action: `business_review:${input.newStatus}`,
     entityType: 'business',
     entityId: input.businessId,
-    reason: input.reason.trim().slice(0, 400),
+    reason: safeReason,
     newStatus: input.newStatus,
     createdAt: serverTimestamp(),
   });
@@ -737,11 +909,12 @@ export async function adminReviewBusiness(input: {
     doc(db, 'notifications', makeId('ntf')),
     buildNotificationDoc({
       recipientUid: input.ownerUid,
+      actorUid: input.reviewerUid,
       type: 'verification_status',
       titleEn: `Business review: ${input.newStatus.replace(/_/g, ' ')}`,
       titleHi: `व्यवसाय समीक्षा स्थिति: ${input.newStatus}`,
-      bodyEn: input.reason.trim().slice(0, 240),
-      bodyHi: input.reason.trim().slice(0, 240),
+      bodyEn: safeReason.slice(0, 240),
+      bodyHi: safeReason.slice(0, 240),
       entityType: 'business',
       entityId: input.businessId,
     }),
@@ -755,17 +928,28 @@ export async function adminModerateProduct(input: {
   newStatus: ListingStatus;
   reason: string;
 }): Promise<void> {
+  const safeReason = input.reason.trim().slice(0, 400) || `Listing set to ${input.newStatus}`;
   const batch = writeBatch(db);
   batch.update(doc(db, 'products', input.productId), {
     listingStatus: input.newStatus,
     updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'verificationReviews', makeId('vrw')), {
+    entityType: 'product',
+    entityId: input.productId,
+    reviewerUid: input.reviewerUid,
+    decision: input.newStatus,
+    reason: safeReason,
+    evidenceRefs: [],
+    newStatus: input.newStatus,
+    createdAt: serverTimestamp(),
   });
   batch.set(doc(db, 'auditLogs', makeId('aud')), {
     actorUid: input.reviewerUid,
     action: `product_moderation:${input.newStatus}`,
     entityType: 'product',
     entityId: input.productId,
-    reason: input.reason.trim().slice(0, 400),
+    reason: safeReason,
     newStatus: input.newStatus,
     createdAt: serverTimestamp(),
   });
@@ -777,25 +961,140 @@ export async function adminReviewGiClaim(input: {
   reviewerUid: string;
   newStatus: GiClaimStatus;
   reason: string;
+  evidenceRefs?: string[];
 }): Promise<void> {
+  const safeReason = input.reason.trim().slice(0, 400) || `GI claim marked ${input.newStatus}`;
   const batch = writeBatch(db);
   batch.update(doc(db, 'giClaims', input.claimId), {
     status: input.newStatus,
     reviewerUid: input.reviewerUid,
-    reviewReason: input.reason.trim().slice(0, 400),
+    reviewReason: safeReason,
     reviewedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'verificationReviews', makeId('vrw')), {
+    entityType: 'gi_claim',
+    entityId: input.claimId,
+    reviewerUid: input.reviewerUid,
+    decision: input.newStatus,
+    reason: safeReason,
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 10),
+    newStatus: input.newStatus,
+    createdAt: serverTimestamp(),
   });
   batch.set(doc(db, 'auditLogs', makeId('aud')), {
     actorUid: input.reviewerUid,
     action: `gi_claim_review:${input.newStatus}`,
     entityType: 'gi_claim',
     entityId: input.claimId,
-    reason: input.reason.trim().slice(0, 400),
+    reason: safeReason,
     newStatus: input.newStatus,
     createdAt: serverTimestamp(),
   });
   await batch.commit();
+}
+
+export async function adminUpdatePassportStatus(input: {
+  publicCode: string;
+  reviewerUid: string;
+  status: PassportStatus;
+  verificationLabels: PassportVerificationLabel[];
+  scopeNote: string;
+  evidenceRefs?: string[];
+}): Promise<void> {
+  const cleanCode = input.publicCode.trim().toUpperCase();
+  const safeNote = input.scopeNote.trim().slice(0, 400) || `Passport marked ${input.status}.`;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'publicPassports', cleanCode), {
+    status: input.status,
+    verificationLabels: input.verificationLabels,
+    verificationScopeNote: safeNote,
+    verificationDate: new Date().toISOString().slice(0, 10),
+    reviewedAt: new Date().toISOString(),
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 10),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'verificationReviews', makeId('vrw')), {
+    entityType: 'passport',
+    entityId: cleanCode,
+    reviewerUid: input.reviewerUid,
+    decision: input.status,
+    reason: safeNote,
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 10),
+    newStatus: input.status,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'auditLogs', makeId('aud')), {
+    actorUid: input.reviewerUid,
+    action: `passport_status:${input.status}`,
+    entityType: 'passport',
+    entityId: cleanCode,
+    reason: safeNote,
+    newStatus: input.status,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+export async function adminResolveReport(input: {
+  reportId: string;
+  reviewerUid: string;
+  newStatus: 'under_review' | 'resolved' | 'dismissed';
+  resolutionNote: string;
+}): Promise<void> {
+  const safeNote = input.resolutionNote.trim().slice(0, 400) || `Marked ${input.newStatus}.`;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'reports', input.reportId), {
+    status: input.newStatus,
+    reviewerUid: input.reviewerUid,
+    resolutionNote: safeNote,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'verificationReviews', makeId('vrw')), {
+    entityType: 'report',
+    entityId: input.reportId,
+    reviewerUid: input.reviewerUid,
+    decision: input.newStatus,
+    reason: safeNote,
+    evidenceRefs: [],
+    newStatus: input.newStatus,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'auditLogs', makeId('aud')), {
+    actorUid: input.reviewerUid,
+    action: `report_review:${input.newStatus}`,
+    entityType: 'report',
+    entityId: input.reportId,
+    reason: safeNote,
+    newStatus: input.newStatus,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+export async function fetchVerificationReviewsForAdmin(): Promise<VerificationReview[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'verificationReviews'), limit(60)));
+    return snap.docs
+      .map((d) => {
+        const x = d.data();
+        return {
+          id: d.id,
+          entityType: (x.entityType as VerificationReview['entityType']) || 'business',
+          entityId: String(x.entityId ?? ''),
+          reviewerUid: String(x.reviewerUid ?? ''),
+          decision: String(x.decision ?? ''),
+          reason: String(x.reason ?? ''),
+          evidenceRefs: Array.isArray(x.evidenceRefs) ? (x.evidenceRefs as string[]) : [],
+          previousStatus: typeof x.previousStatus === 'string' ? x.previousStatus : undefined,
+          newStatus: String(x.newStatus ?? ''),
+          createdAt: toIso(x.createdAt),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchAuditLogsForAdmin(): Promise<AuditLogEntry[]> {

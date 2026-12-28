@@ -219,6 +219,27 @@ export async function updateLiveProductCapacity(
         patch.leadDays = Math.max(1, Math.min(365, Math.round(updates.leadDays)));
       }
       tx.update(prodRef, patch);
+
+      const actorUid = String(existing.ownerUid ?? '');
+      const businessId = String(existing.businessId ?? '');
+      if (actorUid && businessId) {
+        const ledgerId = `clg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        tx.set(doc(db, 'capacityLedger', ledgerId), {
+          productId,
+          businessId,
+          actorUid,
+          eventType: 'owner_adjustment',
+          deltaReserved: 0,
+          deltaCommitted: 0,
+          resultingReadyStock: readyStock,
+          resultingMonthlyCapacity: monthly,
+          resultingReserved: reserved,
+          resultingCommitted: committed,
+          resultingAtp: atp,
+          note: 'Owner updated ready stock / monthly production capacity.',
+          createdAt: serverTimestamp(),
+        });
+      }
       return atp;
     });
   } catch (error) {

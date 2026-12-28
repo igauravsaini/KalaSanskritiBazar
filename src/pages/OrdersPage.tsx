@@ -9,6 +9,7 @@ import {
   QrCode,
   RotateCcw,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { getCraftPhotoFallback } from '../components/CraftMedia';
 import { StatusText } from '../components/StatusText';
@@ -18,13 +19,18 @@ import { useLanguage } from '../context/LanguageContext';
 import { useSaved } from '../context/SavedContext';
 import { DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import {
-  acceptOrderAllocations,
   confirmOrderAndCreateBatch,
   generateBatchQrDataUrl,
 } from '../lib/batchService';
 import { formatInr, formatNumber, formatShortDate } from '../lib/format';
 import { getDistrictLabel } from '../lib/i18n';
-import { fetchUserOrders, type SavedOrderSummary } from '../lib/orderService';
+import {
+  acceptPartialFulfilmentAtomic,
+  cancelOrderAtomic,
+  fetchUserOrders,
+  type SavedOrderSummary,
+} from '../lib/orderService';
+import { evaluateOrderConfirmationReadiness } from '../lib/workflowValidation';
 import { Link, useRouter } from '../lib/router';
 
 export function OrdersPage() {
@@ -38,6 +44,7 @@ export function OrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionOrderId, setActionOrderId] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
 
@@ -48,7 +55,6 @@ export function OrdersPage() {
     try {
       const list = await fetchUserOrders(firebaseUser.uid);
       setOrders(list);
-      // Pre-generate QR thumbnails for confirmed orders with batchCode
       const withBatch = list.filter((o) => Boolean(o.batchCode));
       if (withBatch.length > 0) {
         const entries = await Promise.all(
@@ -85,36 +91,67 @@ export function OrdersPage() {
 
   const productById = new Map(products.map((p) => [p.id, p]));
 
-  const handleAcceptOrder = async (order: SavedOrderSummary) => {
-    setActionError(null);
-    setActionOrderId(order.id);
-    try {
-      await acceptOrderAllocations(order);
-      await loadOrders();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not accept workshop allocations.');
-    } finally {
-      setActionOrderId(null);
-    }
-  };
-
-  const handleConfirmOrder = async (order: SavedOrderSummary) => {
+  const handleConfirmOrder = async (order: SavedOrderSummary, allowPartial = false) => {
     if (!firebaseUser) return;
     setActionError(null);
     setActionOrderId(order.id);
     try {
-      const firstAlloc = order.allocations[0];
-      const primaryProduct = firstAlloc ? productById.get(firstAlloc.productId) : undefined;
+      const activeAlloc =
+        order.allocations.find((a) => a.status === 'accepted' || a.status === 'in_production' || a.status === 'ready_for_dispatch') ||
+        order.allocations[0];
+      const primaryProduct = activeAlloc ? productById.get(activeAlloc.productId) : undefined;
+      const primaryProducer = activeAlloc ? producerById.get(activeAlloc.producerId) : undefined;
+
       const batchCode = await confirmOrderAndCreateBatch(
         order,
         firebaseUser.uid,
         primaryProduct?.district,
+        {
+          productId: primaryProduct?.id,
+          productName: primaryProduct?.name,
+          productNameHi: primaryProduct?.nameHi,
+          imageUrl: primaryProduct?.imageUrl,
+          businessId: primaryProduct?.businessId || activeAlloc?.producerId,
+          businessPublicName: primaryProducer?.name || primaryProduct?.district || 'Registered Cluster Workshop',
+          supplierOwnerUid: activeAlloc?.supplierOwnerUid || primaryProduct?.ownerUid,
+          allocationIds: order.allocations.map((a) => a.id),
+          productTypes: primaryProduct?.productTypes,
+          isSampleData: Boolean(primaryProduct?.isSampleData),
+          allowPartial,
+        },
       );
       const qrDataUrl = await generateBatchQrDataUrl(batchCode);
       setQrMap((prev) => ({ ...prev, [batchCode]: qrDataUrl }));
       await loadOrders();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not confirm order and create QR.');
+    } finally {
+      setActionOrderId(null);
+    }
+  };
+
+  const handleAcceptPartial = async (order: SavedOrderSummary) => {
+    setActionError(null);
+    setActionOrderId(order.id);
+    try {
+      await acceptPartialFulfilmentAtomic(order);
+      await loadOrders();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not accept partial plan.');
+    } finally {
+      setActionOrderId(null);
+    }
+  };
+
+  const handleCancelOrder = async (order: SavedOrderSummary) => {
+    setActionError(null);
+    setActionOrderId(order.id);
+    try {
+      await cancelOrderAtomic(order);
+      setConfirmCancelId(null);
+      await loadOrders();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not cancel order.');
     } finally {
       setActionOrderId(null);
     }
@@ -130,6 +167,25 @@ export function OrdersPage() {
     navigate(
       `/order?category=${encodeURIComponent(cat)}${prodParam}&quantity=${qty}&mode=${mode}${cityParam}`,
     );
+  };
+
+  const formatAllocationStatus = (status: string): string => {
+    const labels: Record<string, { en: string; hi: string }> = {
+      pending: { en: 'Awaiting Supplier', hi: 'आपूर्तिकर्ता प्रतीक्षित' },
+      accepted: { en: 'Accepted', hi: 'स्वीकृत' },
+      declined: { en: 'Declined', hi: 'अस्वीकृत' },
+      in_production: { en: 'In Production', hi: 'उत्पादन में' },
+      ready_for_dispatch: { en: 'Ready for Dispatch', hi: 'भेजने हेतु तैयार' },
+      dispatched: { en: 'Dispatched', hi: 'भेजा गया' },
+      delivered: { en: 'Delivered', hi: 'वितरित' },
+      released: { en: 'Released', hi: 'मुक्त' },
+      cancelled: { en: 'Cancelled', hi: 'रद्द' },
+      delayed: { en: 'Delayed', hi: 'विलंबित' },
+      disputed: { en: 'Disputed', hi: 'विवादित' },
+    };
+    const match = labels[status];
+    if (!match) return status;
+    return lang === 'hi' ? match.hi : match.en;
   };
 
   return (
@@ -150,8 +206,8 @@ export function OrdersPage() {
           </h1>
           <p className="mt-1 text-[15px] text-[#635A50]">
             {lang === 'hi'
-              ? 'अपने सहेजे शिल्प देखें, तुरंत दोबारा ऑर्डर करें, और पुष्ट ऑर्डर का बैच QR पाएँ।'
-              : 'Track multi-workshop splits, quick-reorder past requests, and open scannable batch QR records.'}
+              ? 'अपने सहेजे शिल्प देखें, प्रत्येक आपूर्तिकर्ता की स्वीकृति ट्रैक करें, और पुष्ट ऑर्डर का बैच QR पाएँ।'
+              : 'Track independent supplier acceptances, handle partial fulfilment explicitly, and open scannable batch QR records.'}
           </p>
         </div>
         <Link
@@ -163,7 +219,7 @@ export function OrdersPage() {
         </Link>
       </div>
 
-      {/* Saved List Section (Firestore-synced when signed in) */}
+      {/* Saved List Section */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#DDD2C0] pb-2.5">
           <div className="flex items-center gap-2">
@@ -283,7 +339,7 @@ export function OrdersPage() {
                 : 'Please sign in to view your saved orders and generate batch QR records.'}
             </p>
             <Link
-              to="/login"
+              to="/login/buyer"
               className="min-h-[48px] px-6 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center"
             >
               {t.navSignIn}
@@ -314,28 +370,50 @@ export function OrdersPage() {
           <div className="space-y-5">
             {orders.map((order) => {
               const busyThis = actionOrderId === order.id;
+              const readiness = evaluateOrderConfirmationReadiness(
+                order.allocations.map((a) => a.status),
+                order.status === 'partially_fulfilled',
+              );
+              const partialAvailable =
+                order.allocations.length > 0 &&
+                !order.allocations.some((a) => a.status === 'pending') &&
+                order.allocations.some((a) => a.status === 'accepted') &&
+                order.allocations.some((a) => a.status === 'declined' || a.status === 'released');
+
+              const canCancel =
+                order.status === 'proposed' ||
+                order.status === 'pending_supplier_acceptance' ||
+                order.status === 'accepted' ||
+                order.status === 'partially_fulfilled';
+
               const tone =
-                order.status === 'confirmed' || order.status === 'accepted'
+                order.status === 'confirmed' || order.status === 'accepted' || order.status === 'delivered'
                   ? 'success'
                   : order.status === 'cancelled'
                     ? 'error'
                     : 'warning';
               const statusLabel =
-                order.status === 'proposed'
+                order.status === 'proposed' || order.status === 'pending_supplier_acceptance'
                   ? lang === 'hi'
-                    ? 'प्रस्तावित (कारीगर स्वीकृति प्रतीक्षित)'
-                    : 'Proposed (Awaiting workshop acceptance)'
-                  : order.status === 'accepted'
+                    ? 'आपूर्तिकर्ता स्वीकृति प्रतीक्षित'
+                    : 'Awaiting independent supplier acceptance'
+                  : order.status === 'partially_fulfilled'
                     ? lang === 'hi'
-                      ? 'स्वीकृत (पुष्टि एवं QR के लिए तैयार)'
-                      : 'Accepted (Ready to confirm & generate QR)'
-                    : order.status === 'confirmed'
+                      ? 'आंशिक स्वीकृति (पुष्टि व QR हेतु तैयार)'
+                      : 'Partial fulfilment accepted (Ready for QR)'
+                    : order.status === 'accepted'
                       ? lang === 'hi'
-                        ? 'पुष्ट · बैच QR तैयार'
-                        : 'Confirmed · Batch QR ready'
-                      : lang === 'hi'
-                        ? 'रद्द'
-                        : 'Cancelled';
+                        ? 'स्वीकृत (पुष्टि एवं QR के लिए तैयार)'
+                        : 'Accepted (Ready to confirm & generate QR)'
+                      : order.status === 'confirmed'
+                        ? lang === 'hi'
+                          ? 'पुष्ट · बैच QR तैयार'
+                          : 'Confirmed · Batch QR ready'
+                        : order.status === 'cancelled'
+                          ? lang === 'hi'
+                            ? 'रद्द'
+                            : 'Cancelled'
+                          : order.status.replace(/_/g, ' ');
 
               const qrDataUrl = order.batchCode ? qrMap[order.batchCode] : undefined;
 
@@ -368,11 +446,17 @@ export function OrdersPage() {
                     </div>
                   </div>
 
-                  {/* Workshop Allocations */}
+                  {/* Per-Supplier Allocations */}
                   <div className="divide-y divide-[#ECE4D6]">
                     {order.allocations.map((alloc) => {
                       const product = productById.get(alloc.productId);
                       const producer = producerById.get(alloc.producerId);
+                      const allocColor =
+                        alloc.status === 'accepted' || alloc.status === 'delivered' || alloc.status === 'in_production' || alloc.status === 'ready_for_dispatch' || alloc.status === 'dispatched'
+                          ? 'text-[#2D6A4F]'
+                          : alloc.status === 'declined' || alloc.status === 'released' || alloc.status === 'cancelled'
+                            ? 'text-[#9E2F26]'
+                            : 'text-[#9A7434]';
                       return (
                         <div
                           key={alloc.id}
@@ -397,13 +481,28 @@ export function OrdersPage() {
                               )
                             </span>
                           </div>
-                          <span className="text-sm font-semibold text-[#1F1B18] tabular-nums">
-                            {formatNumber(alloc.quantity)} × {formatInr(alloc.unitPriceInr)}
-                          </span>
+                          <div className="flex items-center gap-3 tabular-nums">
+                            <span className={`text-xs font-semibold uppercase tracking-wide ${allocColor}`}>
+                              {formatAllocationStatus(alloc.status)}
+                            </span>
+                            <span className="text-sm font-semibold text-[#1F1B18]">
+                              {formatNumber(alloc.quantity)} × {formatInr(alloc.unitPriceInr)}
+                            </span>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
+
+                  {/* Supplier acceptance reminder (NO buyer-side fake accept!) */}
+                  {(order.status === 'proposed' || order.status === 'pending_supplier_acceptance') &&
+                    !readiness.ready && (
+                      <div className="bg-[#F6F1E7] border border-[#DDD2C0] p-3 text-xs text-[#635A50] leading-relaxed">
+                        {lang === 'hi'
+                          ? 'सुरक्षा नीति के तहत, खरीदार आपूर्तिकर्ता के बदले ऑर्डर स्वीकार नहीं कर सकते। प्रत्येक कार्यशाला अपने विक्रेता डैशबोर्ड से स्वतंत्र रूप से स्वीकार या अस्वीकार करेगी।'
+                          : 'Each assigned supplier must independently accept or decline their allocation from their Seller Dashboard. Buyers cannot accept allocations on a supplier’s behalf.'}
+                      </div>
+                    )}
 
                   {/* Batch QR Panel when Confirmed */}
                   {order.status === 'confirmed' && order.batchCode && (
@@ -444,33 +543,57 @@ export function OrdersPage() {
                     </div>
                   )}
 
+                  {/* Inline Cancel Confirmation */}
+                  {confirmCancelId === order.id && (
+                    <div className="bg-[#FAF0EE] border border-[#9E2F26] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <span className="text-[#1F1B18] font-medium">
+                        {lang === 'hi'
+                          ? 'क्या आप वाकई इस ऑर्डर को रद्द करना चाहते हैं? सभी आरक्षित क्षमता मुक्त कर दी जाएगी।'
+                          : 'Cancel this order and release all held supplier capacity reservations?'}
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={busyThis}
+                          onClick={() => void handleCancelOrder(order)}
+                          className="min-h-[38px] px-3 bg-[#9E2F26] text-white font-semibold rounded-sm cursor-pointer disabled:opacity-50"
+                        >
+                          {lang === 'hi' ? 'हाँ, रद्द करें' : 'Confirm Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelId(null)}
+                          className="min-h-[38px] px-3 border border-[#DDD2C0] bg-[#FAF7F1] text-[#1F1B18] font-medium rounded-sm cursor-pointer"
+                        >
+                          {lang === 'hi' ? 'नहीं' : 'Keep Order'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Workflow & Quick Reorder Actions */}
                   <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-[#ECE4D6]">
-                    {order.status === 'proposed' && (
+                    {partialAvailable && order.status !== 'partially_fulfilled' && order.status !== 'confirmed' && (
                       <button
                         type="button"
                         disabled={busyThis}
-                        onClick={() => void handleAcceptOrder(order)}
-                        className="min-h-[48px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+                        onClick={() => void handleAcceptPartial(order)}
+                        className="min-h-[48px] px-4 rounded-sm border border-[#9A7434] text-[#9A7434] hover:bg-[#F6F1E7] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
-                        {busyThis ? (
-                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                        )}
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                         <span>
-                          {lang === 'hi'
-                            ? 'सभी कार्यशालाएँ स्वीकार करें (डेमो)'
-                            : 'Accept Workshop Splits (Demo)'}
+                          {lang === 'hi' ? 'आंशिक स्वीकृति मानें' : 'Accept Partial Fulfilment'}
                         </span>
                       </button>
                     )}
 
-                    {order.status === 'accepted' && (
+                    {readiness.ready && order.status !== 'confirmed' && order.status !== 'cancelled' && (
                       <button
                         type="button"
                         disabled={busyThis}
-                        onClick={() => void handleConfirmOrder(order)}
+                        onClick={() =>
+                          void handleConfirmOrder(order, order.status === 'partially_fulfilled')
+                        }
                         className="min-h-[48px] px-4 rounded-sm bg-[#1E2852] hover:bg-[#161E3E] disabled:opacity-50 text-[#FAF7F1] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
                       >
                         {busyThis ? (
@@ -483,6 +606,17 @@ export function OrdersPage() {
                             ? 'ऑर्डर पुष्ट करें और QR बनाएँ'
                             : 'Confirm Order & Create QR'}
                         </span>
+                      </button>
+                    )}
+
+                    {canCancel && confirmCancelId !== order.id && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancelId(order.id)}
+                        className="min-h-[48px] px-4 rounded-sm border border-[#9E2F26] text-[#9E2F26] hover:bg-[#FAF0EE] text-sm font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <XCircle className="w-4 h-4" aria-hidden="true" />
+                        <span>{lang === 'hi' ? 'रद्द करें' : 'Cancel Order'}</span>
                       </button>
                     )}
 

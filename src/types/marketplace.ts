@@ -19,6 +19,8 @@ export type BusinessType =
   | 'retailer'
   | 'cooperative'
   | 'producer_group'
+  | 'shg'
+  | 'fpo'
   | 'exporter';
 
 export type BusinessVerificationStatus =
@@ -37,6 +39,16 @@ export type BusinessMemberRole =
   | 'order_manager'
   | 'viewer';
 
+export type BusinessPermission =
+  | 'manage_members'
+  | 'manage_documents'
+  | 'manage_products'
+  | 'manage_capacity'
+  | 'manage_orders'
+  | 'manage_posts'
+  | 'manage_gi_claims'
+  | 'view_private';
+
 export type ProductClassification = 'gi' | 'odop' | 'regional' | 'standard';
 
 export type ListingStatus =
@@ -54,6 +66,8 @@ export type GiClaimStatus =
   | 'verified_record'
   | 'rejected';
 
+export type PassportStatus = 'active' | 'revoked';
+
 export type PassportVerificationLabel =
   | 'seller_identity_verified'
   | 'business_profile_verified'
@@ -63,6 +77,43 @@ export type PassportVerificationLabel =
   | 'batch_records_reviewed'
   | 'pending_review'
   | 'not_verified';
+
+export type OrderStatus =
+  | 'proposed'
+  | 'pending_supplier_acceptance'
+  | 'accepted'
+  | 'partially_fulfilled'
+  | 'confirmed'
+  | 'in_production'
+  | 'ready_for_dispatch'
+  | 'dispatched'
+  | 'delivered'
+  | 'cancelled';
+
+export type AllocationStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'in_production'
+  | 'ready_for_dispatch'
+  | 'dispatched'
+  | 'delivered'
+  | 'released'
+  | 'cancelled'
+  | 'delayed'
+  | 'disputed';
+
+export interface BusinessDocumentMeta {
+  id: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  storagePath: string;
+  uploadedByUid: string;
+  uploadedAt: string;
+  status: 'pending_review' | 'reviewed' | 'rejected';
+  docType: 'registration' | 'identity' | 'gi_certificate' | 'authorised_user' | 'other';
+}
 
 export interface PublicVerificationSummary {
   identityVerified: boolean;
@@ -109,6 +160,7 @@ export interface BusinessPrivateProfile {
   email: string;
   taxRef?: string;
   documentRefs: string[];
+  documents?: BusinessDocumentMeta[];
   contactPreference: 'platform_only' | 'phone' | 'email';
   verificationNotes?: string;
   updatedAt: string;
@@ -119,6 +171,7 @@ export interface BusinessMember {
   businessId: string;
   uid: string;
   memberRole: BusinessMemberRole;
+  permissions: BusinessPermission[];
   status: 'active' | 'invited' | 'revoked';
   invitedBy: string;
   createdAt: string;
@@ -249,11 +302,40 @@ export interface CapacityReservation {
   productId: string;
   orderId: string;
   allocationId: string;
+  buyerUid: string;
+  producerUid: string;
+  idempotencyKey: string;
   quantity: number;
   status: CapacityReservationStatus;
   expiresAt: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type CapacityLedgerEventType =
+  | 'hold'
+  | 'confirm'
+  | 'release'
+  | 'expire'
+  | 'owner_adjustment';
+
+export interface CapacityLedgerEntry {
+  id: string;
+  productId: string;
+  businessId: string;
+  actorUid: string;
+  eventType: CapacityLedgerEventType;
+  deltaReserved: number;
+  deltaCommitted: number;
+  resultingReadyStock: number;
+  resultingMonthlyCapacity: number;
+  resultingReserved: number;
+  resultingCommitted: number;
+  resultingAtp: number;
+  reservationId?: string;
+  orderId?: string;
+  note?: string;
+  createdAt: string;
 }
 
 export type BatchEventType =
@@ -270,6 +352,7 @@ export interface BatchEvent {
   id: string;
   batchCode: string;
   eventType: BatchEventType;
+  actorUid?: string;
   actorLabel: string;
   location?: string;
   description: string;
@@ -300,9 +383,12 @@ export interface PublicPassportDTO {
   giRegistrationRef?: string;
   registeredProprietor?: string;
   authorisedUserLabel?: string;
+  status?: PassportStatus;
   verificationLabels: PassportVerificationLabel[];
   verificationScopeNote: string;
+  verificationDate?: string;
   reviewedAt?: string;
+  evidenceRefs?: string[];
   isSampleData: boolean;
   updatedAt: string;
   events: BatchEvent[];
@@ -312,16 +398,19 @@ export type NotificationType =
   | 'rfq_invited'
   | 'quote_received'
   | 'quote_revised'
+  | 'quote_withdrawn'
   | 'quote_clarification'
   | 'quote_awarded'
   | 'allocation_accepted'
   | 'allocation_declined'
   | 'order_status'
+  | 'passport_status'
   | 'verification_status';
 
 export interface AppNotification {
   id: string;
   recipientUid: string;
+  actorUid: string;
   type: NotificationType;
   titleEn: string;
   titleHi: string;
@@ -345,6 +434,19 @@ export interface ModerationReport {
   resolutionNote?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface VerificationReview {
+  id: string;
+  entityType: 'business' | 'gi_claim' | 'product' | 'passport' | 'report';
+  entityId: string;
+  reviewerUid: string;
+  decision: string;
+  reason: string;
+  evidenceRefs: string[];
+  previousStatus?: string;
+  newStatus: string;
+  createdAt: string;
 }
 
 export interface AuditLogEntry {
@@ -414,4 +516,3 @@ export interface MultiSupplierGroup {
   maxLeadDays: number;
   items: MultiSupplierCartItem[];
 }
-

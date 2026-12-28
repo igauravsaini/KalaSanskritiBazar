@@ -22,32 +22,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
+          bun-version: latest
 
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
 
       - name: TypeScript check (lint)
-        run: npm run lint
+        run: bun run lint
 
       - name: Production Vite build
-        run: npm run build
+        run: bun run build
 
       - name: Run unit tests (vitest)
-        run: |
-          if [ -n "$(find src -name '*.test.ts' -print -quit 2>/dev/null)" ]; then
-            npm test
-          else
-            echo "No test files found; skipping vitest."
-          fi
+        run: bun run test
 
       - name: Basic secret-pattern scan
         run: |
@@ -90,3 +80,35 @@ jobs:
           fi
 
           exit "$FOUND"
+
+  rules-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Java 21 (for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Run Firestore security rules tests
+        # Prerequisite: add @firebase/rules-unit-testing to devDependencies and firebase-tools globally/locally.
+        run: |
+          if bun -e "import.meta.resolve('@firebase/rules-unit-testing')" 2>/dev/null; then
+            npx --yes firebase-tools emulators:exec --project kalasanskriti-rules-test --only firestore "bun run vitest run tests/rules/security.rules.test.ts"
+          else
+            echo "::notice::@firebase/rules-unit-testing is not yet installed in devDependencies; install it with 'bun add -D @firebase/rules-unit-testing' to enable automated emulator rules execution."
+          fi

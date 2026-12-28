@@ -7,16 +7,19 @@ import { ALL_DISTRICTS, DISTRICT_HINDI_MAP } from '../data/upGiDirectory';
 import {
   fetchBusinessPrivate,
   saveBusinessProfile,
+  uploadBusinessDocument,
 } from '../lib/businessService';
 import { getDistrictLabel } from '../lib/i18n';
 import { Link, useRouter } from '../lib/router';
 import type { CraftCategory } from '../types/catalog';
-import type { BusinessType } from '../types/marketplace';
+import type { BusinessDocumentMeta, BusinessType } from '../types/marketplace';
 
 const BUSINESS_TYPES: Array<{ key: BusinessType; en: string; hi: string; descEn: string; descHi: string }> = [
   { key: 'artisan', en: 'Artisan / Individual Producer', hi: 'कारीगर / स्वतंत्र उत्पादक', descEn: 'Handcraft makers & family workshops', descHi: 'हस्तशिल्प कलाकार और परिवार की कार्यशाला' },
   { key: 'manufacturer', en: 'Manufacturer', hi: 'निर्माता / फ़ैक्ट्री', descEn: 'Small or mid-size production units', descHi: 'लघु या मध्यम उत्पादन इकाई' },
-  { key: 'cooperative', en: 'Cooperative / SHG / FPO', hi: 'सहकारी समिति / समूह', descEn: 'Cluster collectives and artisan guilds', descHi: 'कारीगर समूह एवं स्वयं सहायता समूह' },
+  { key: 'cooperative', en: 'Cooperative', hi: 'सहकारी समिति', descEn: 'Registered craft cooperatives and guilds', descHi: 'पंजीकृत कारीगर सहकारी समितियाँ' },
+  { key: 'shg', en: 'Self-Help Group (SHG)', hi: 'स्वयं सहायता समूह (SHG)', descEn: 'Women & village artisan self-help groups', descHi: 'महिला एवं ग्रामीण कारीगर स्वयं सहायता समूह' },
+  { key: 'fpo', en: 'Farmer / Craft FPO', hi: 'FPO / उत्पादक संगठन', descEn: 'Registered producer organisations', descHi: 'पंजीकृत उत्पादक संगठन' },
   { key: 'wholesaler', en: 'Wholesaler', hi: 'थोक विक्रेता', descEn: 'Regional bulk trade & stock supply', descHi: 'थोक आपूर्ति एवं स्टॉक व्यापारी' },
   { key: 'distributor', en: 'Distributor', hi: 'वितरक (डिस्ट्रीब्यूटर)', descEn: 'Multi-district supply & warehousing', descHi: 'कई जिलों में वितरण एवं गोदाम' },
   { key: 'retailer', en: 'Retailer / Boutique', hi: 'रिटेलर / दुकानदार', descEn: 'Stores buying and selling regional crafts', descHi: 'शिल्प विक्रय स्टोर एवं बुटीक' },
@@ -66,6 +69,11 @@ export function BusinessRegisterPage() {
   const [taxRef, setTaxRef] = useState('');
   const [contactPreference, setContactPreference] = useState<'platform_only' | 'phone' | 'email'>('platform_only');
 
+  const [uploadedDocs, setUploadedDocs] = useState<BusinessDocumentMeta[]>([]);
+  const [docType, setDocType] = useState<BusinessDocumentMeta['docType']>('registration');
+  const [docUploading, setDocUploading] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -92,8 +100,39 @@ export function BusinessRegisterPage() {
       setEmail(priv.email);
       setTaxRef(priv.taxRef ?? '');
       setContactPreference(priv.contactPreference);
+      setUploadedDocs(priv.documents ?? []);
     });
   }, [existingBiz]);
+
+  const handleDocFileChange = async (file: File | undefined) => {
+    if (!file || !firebaseUser) return;
+    if (!businessId) {
+      setDocError(
+        lang === 'hi'
+          ? 'दस्तावेज़ अपलोड करने से पहले कृपया पहले "ड्राफ़्ट सेव करें" दबाएँ।'
+          : 'Please click "Save draft" first to create your business record before uploading documents.',
+      );
+      return;
+    }
+    setDocUploading(true);
+    setDocError(null);
+    try {
+      const meta = await uploadBusinessDocument({
+        businessId,
+        uploaderUid: firebaseUser.uid,
+        file,
+        docType,
+      });
+      setUploadedDocs((prev) => [...prev, meta]);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : 'Upload failed.';
+      setDocError(
+        `Upload could not complete: ${raw}. Verify Firebase Storage is enabled on this project before retrying.`,
+      );
+    } finally {
+      setDocUploading(false);
+    }
+  };
 
   const toggleCategory = (cat: CraftCategory) => {
     setCategories((prev) =>
@@ -404,7 +443,7 @@ export function BusinessRegisterPage() {
                 />
               </div>
             )}
-            {(businessType === 'cooperative' || businessType === 'producer_group') && (
+            {(businessType === 'cooperative' || businessType === 'producer_group' || businessType === 'shg' || businessType === 'fpo') && (
               <div className="space-y-1.5">
                 <label htmlFor="biz-members" className="text-sm font-medium text-[#1F1B18]">
                   {lang === 'hi' ? 'समूह के सक्रिय सदस्य संख्या' : 'Active artisan / member count'}
@@ -539,6 +578,50 @@ export function BusinessRegisterPage() {
                   <option value="phone">{lang === 'hi' ? 'फ़ोन (समीक्षा के बाद)' : 'Phone after approval'}</option>
                 </select>
               </div>
+            </div>
+            <div className="border-t border-[#DDD2C0] pt-4 space-y-3">
+              <div>
+                <p className="text-sm font-medium text-[#1F1B18]">
+                  {lang === 'hi' ? 'निजी सत्यापन दस्तावेज़ (PDF/JPG/PNG, अधिकतम 10 MB)' : 'Private Verification Documents (PDF/JPG/PNG, max 10 MB)'}
+                </p>
+                <p className="text-xs text-[#635A50]">
+                  {lang === 'hi'
+                    ? 'ये फ़ाइलें केवल स्वामी, अधिकृत सदस्य और एडमिन के लिए सुरक्षित हैं।'
+                    : 'Stored privately in Firebase Storage — readable only by business owner, authorized members, and reviewers.'}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value as BusinessDocumentMeta['docType'])}
+                  className="min-h-[44px] px-3 bg-[#F6F1E7] border border-[#DDD2C0] rounded-sm text-xs"
+                >
+                  <option value="registration">Business Registration</option>
+                  <option value="identity">Representative ID</option>
+                  <option value="gi_certificate">GI Certificate / Ref</option>
+                  <option value="authorised_user">Authorised User Proof</option>
+                  <option value="other">Other</option>
+                </select>
+                <input
+                  type="file"
+                  accept="application/pdf,image/jpeg,image/png"
+                  disabled={docUploading}
+                  onChange={(e) => void handleDocFileChange(e.target.files?.[0])}
+                  className="flex-1 min-h-[44px] p-2 bg-[#F6F1E7] border border-[#DDD2C0] rounded-sm text-xs"
+                />
+              </div>
+              {docUploading && <p className="text-xs text-[#1E2852]">Uploading document securely…</p>}
+              {docError && <StatusText tone="error" label={docError} />}
+              {uploadedDocs.length > 0 && (
+                <ul className="space-y-1 text-xs text-[#1F1B18]">
+                  {uploadedDocs.map((d) => (
+                    <li key={d.id} className="flex items-center justify-between border border-[#DDD2C0] bg-[#F6F1E7] px-3 py-1.5">
+                      <span className="truncate">{d.fileName} ({d.docType})</span>
+                      <span className="text-[#9A7434] font-semibold uppercase ml-2">{d.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
         )}

@@ -10,12 +10,14 @@ import {
   Timestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
+import { evaluateOrderConfirmationReadiness } from './workflowValidation';
 import type { SavedOrderSummary } from './orderService';
 import type { CraftCategory } from '../types/catalog';
 import type {
   BatchEvent,
   BatchEventType,
+  PassportStatus,
   PassportVerificationLabel,
   ProductClassification,
   PublicPassportDTO,
@@ -41,9 +43,13 @@ export interface BatchRecord {
   orderId: string;
   category: string;
   district: string;
-  verification: 'Not Yet Verified';
+  verification: 'Not Yet Verified' | 'Pending Review';
   createdAt: string;
   ownerId: string;
+  supplierOwnerUid?: string;
+  businessId?: string;
+  productId?: string;
+  allocationIds?: string[];
 }
 
 /**
@@ -84,6 +90,15 @@ export async function generateBatchQrDataUrl(code: string): Promise<string> {
   });
 }
 
+function sanitizePublicImageUrl(imageUrl?: string): string | undefined {
+  if (!imageUrl) return undefined;
+  const trimmed = imageUrl.trim();
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/assets/')) {
+    return trimmed.slice(0, 300);
+  }
+  return undefined;
+}
+
 /**
  * Explicitly selects ONLY public-safe fields for /p/:publicCode QR scans.
  * Drops buyerUid, ownerId, sellerUid, orderId, quoteId, phone, email, address, and internal notes.
@@ -106,8 +121,12 @@ export function toPublicPassportDTO(input: {
   giRegistrationRef?: string;
   registeredProprietor?: string;
   authorisedUserLabel?: string;
+  status?: PassportStatus;
   verificationLabels?: PassportVerificationLabel[];
   verificationScopeNote?: string;
+  verificationDate?: string;
+  reviewedAt?: string;
+  evidenceRefs?: string[];
   isSampleData?: boolean;
   updatedAt?: string;
   events?: BatchEvent[];
@@ -119,9 +138,7 @@ export function toPublicPassportDTO(input: {
     productNameHi: input.productNameHi,
     category: input.category,
     productTypes: input.productTypes && input.productTypes.length > 0 ? input.productTypes : ['regional'],
-    imageUrl: input.imageUrl && /^https?:\/\//i.test(input.imageUrl) || (input.imageUrl || '').startsWith('/src/')
-      ? input.imageUrl
-      : undefined,
+    imageUrl: sanitizePublicImageUrl(input.imageUrl),
     originDistrict: input.originDistrict,
     originState: input.originState || 'Uttar Pradesh',
     productionLocation: input.productionLocation,
@@ -132,6 +149,7 @@ export function toPublicPassportDTO(input: {
     giRegistrationRef: input.giRegistrationRef,
     registeredProprietor: input.registeredProprietor,
     authorisedUserLabel: input.authorisedUserLabel,
+    status: input.status === 'revoked' ? 'revoked' : 'active',
     verificationLabels:
       input.verificationLabels && input.verificationLabels.length > 0
         ? input.verificationLabels
@@ -139,6 +157,9 @@ export function toPublicPassportDTO(input: {
     verificationScopeNote:
       input.verificationScopeNote ||
       'This QR record is a traceability pointer only. It does not certify GI authenticity on its own.',
+    verificationDate: input.verificationDate,
+    reviewedAt: input.reviewedAt,
+    evidenceRefs: Array.isArray(input.evidenceRefs) ? input.evidenceRefs.slice(0, 10) : undefined,
     isSampleData: Boolean(input.isSampleData),
     updatedAt: input.updatedAt || new Date().toISOString(),
     events: input.events || [],
@@ -151,44 +172,41 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-export async function acceptOrderAllocations(order: SavedOrderSummary): Promise<void> {
-  if (order.status !== 'proposed') return;
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'orders', order.id), {
-    status: 'accepted',
-    updatedAt: serverTimestamp(),
-  });
-  for (const alloc of order.allocations) {
-    if (alloc.status === 'pending') {
-      batch.update(doc(db, 'allocations', alloc.id), { status: 'accepted' });
-    }
-  }
-  await batch.commit();
-}
-
 /**
- * Transitions an accepted order to confirmed AND atomically writes:
- *  - private `batches/{code}` record (with orderId/ownerId)
- *  - sanitized `publicPassports/{code}` projection (zero PII / orderId / buyerUid)
- *  - initial append-only event under `batches/{code}/events`
+ * Transitions a supplier-accepted order to confirmed AND atomically writes:
+ *  - private `batches/{code}` record (participant/admin only)
+ *  - sanitized `publicPassports/{code}` projection (strictly unverified until admin review, zero PII)
+ *  - initial append-only event under BOTH `batches/{code}/events` and `publicPassports/{code}/events`
  */
 export async function confirmOrderAndCreateBatch(
   order: SavedOrderSummary,
   ownerId: string,
   primaryDistrict?: string,
   meta?: {
+    productId?: string;
     productName?: string;
     productNameHi?: string;
+    imageUrl?: string;
     businessId?: string;
     businessPublicName?: string;
+    supplierOwnerUid?: string;
+    allocationIds?: string[];
     productTypes?: ProductClassification[];
+    giName?: string;
+    giRegistrationRef?: string;
+    isSampleData?: boolean;
+    allowPartial?: boolean;
   },
 ): Promise<string> {
   if (!ownerId) {
     throw new Error('Please sign in first.');
   }
-  if (order.status !== 'accepted') {
-    throw new Error('Order must be accepted by workshops before confirming.');
+  const readiness = evaluateOrderConfirmationReadiness(
+    order.allocations.map((a) => a.status),
+    Boolean(meta?.allowPartial || order.status === 'partially_fulfilled'),
+  );
+  if (!readiness.ready) {
+    throw new Error(readiness.reason || 'Order must be accepted by assigned suppliers before creating a batch passport.');
   }
 
   const batchCode = makeBatchCode(order.category);
@@ -197,6 +215,14 @@ export async function confirmOrderAndCreateBatch(
       ? (order.category as CraftCategory)
       : 'brass';
   const district = primaryDistrict?.trim() || 'Moradabad';
+  const isSample = Boolean(meta?.isSampleData);
+  const publicProductName = (meta?.productName || `${district} Heritage ${category}`).slice(0, 140);
+  const publicBusinessName = (meta?.businessPublicName || `${district} Workshop`).slice(0, 120);
+  const safeImg = sanitizePublicImageUrl(meta?.imageUrl);
+  const firstAlloc = order.allocations[0];
+  const supplierOwnerUid = meta?.supplierOwnerUid || firstAlloc?.supplierOwnerUid;
+  const businessId = meta?.businessId || firstAlloc?.producerId;
+  const allocationIds = meta?.allocationIds ?? order.allocations.map((a) => a.id);
 
   const batch = writeBatch(db);
 
@@ -205,7 +231,7 @@ export async function confirmOrderAndCreateBatch(
     updatedAt: serverTimestamp(),
   });
 
-  // Private batch record (owner/admin only)
+  // Private batch record (buyer, assigned supplier, business member, or admin ONLY)
   batch.set(doc(db, 'batches', batchCode), {
     orderId: order.id,
     code: batchCode,
@@ -213,38 +239,55 @@ export async function confirmOrderAndCreateBatch(
     district,
     verification: 'Not Yet Verified',
     ownerId,
+    ...(supplierOwnerUid ? { supplierOwnerUid } : {}),
+    ...(businessId ? { businessId } : {}),
+    ...(meta?.productId ? { productId: meta.productId } : {}),
+    allocationIds: allocationIds.slice(0, 30),
+    isSampleData: isSample,
     createdAt: serverTimestamp(),
   });
 
-  // Sanitized public passport projection (readable via QR without login, zero PII/orderId)
+  // Sanitized public passport projection (readable via single-code QR without login, zero PII/orderId)
   batch.set(doc(db, 'publicPassports', batchCode), {
     publicCode: batchCode,
     batchNumber: batchCode,
-    productName: (meta?.productName || `${district} Heritage ${category}`).slice(0, 140),
+    productName: publicProductName,
     ...(meta?.productNameHi ? { productNameHi: meta.productNameHi.slice(0, 180) } : {}),
     category,
     productTypes: meta?.productTypes && meta.productTypes.length > 0 ? meta.productTypes : ['regional'],
+    ...(safeImg ? { imageUrl: safeImg } : {}),
     originDistrict: district.slice(0, 64),
     originState: 'Uttar Pradesh',
-    ...(meta?.businessId ? { businessId: meta.businessId } : {}),
-    businessPublicName: (meta?.businessPublicName || `${district} Workshop`).slice(0, 120),
+    ...(businessId ? { businessId } : {}),
+    businessPublicName: publicBusinessName,
+    ...(meta?.giName ? { giName: meta.giName.slice(0, 140) } : {}),
+    ...(meta?.giRegistrationRef ? { giRegistrationRef: meta.giRegistrationRef.slice(0, 80) } : {}),
+    status: 'active',
     verificationLabels: ['not_verified'],
-    verificationScopeNote:
-      'Sample/unreviewed batch record. A QR code alone does not prove GI authenticity.',
-    isSampleData: true,
+    verificationScopeNote: isSample
+      ? 'Sample/unreviewed batch record. A QR code alone does not prove GI authenticity.'
+      : 'Traceability record awaiting independent verification. A QR code alone does not prove GI authenticity.',
+    isSampleData: isSample,
     updatedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
   });
 
-  // Append-only initial lifecycle event
-  batch.set(doc(db, 'batches', batchCode, 'events', `evt-${Date.now().toString(36)}`), {
+  const evtId = `evt-${Date.now().toString(36)}`;
+  const eventPayload = {
     batchCode,
     eventType: 'batch_created' as BatchEventType,
-    actorLabel: (meta?.businessPublicName || `${district} Workshop`).slice(0, 100),
+    actorUid: ownerId,
+    actorLabel: publicBusinessName,
     location: `${district}, Uttar Pradesh`,
-    description: 'Batch passport created upon order confirmation.',
+    description: isSample
+      ? 'Sample batch passport created for demonstration.'
+      : 'Batch passport created from supplier-accepted order.',
     createdAt: serverTimestamp(),
-  });
+  };
+
+  // Write both operational event & sanitized public milestone event
+  batch.set(doc(db, 'batches', batchCode, 'events', evtId), eventPayload);
+  batch.set(doc(db, 'publicPassports', batchCode, 'events', evtId), eventPayload);
 
   await batch.commit();
   return batchCode;
@@ -257,28 +300,68 @@ export async function appendBatchEvent(input: {
   location?: string;
   description: string;
   referenceNote?: string;
+  publishToPublicPassport?: boolean;
 }): Promise<void> {
+  const actorUid = auth.currentUser?.uid;
+  if (!actorUid) {
+    throw new Error('Please sign in to record a batch event.');
+  }
+  const cleanCode = input.batchCode.trim().toUpperCase();
   const eventId = `evt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'batches', input.batchCode, 'events', eventId), {
-    batchCode: input.batchCode,
+  const payload = {
+    batchCode: cleanCode,
     eventType: input.eventType,
+    actorUid,
     actorLabel: input.actorLabel.trim().slice(0, 100),
     ...(input.location?.trim() ? { location: input.location.trim().slice(0, 120) } : {}),
     description: input.description.trim().slice(0, 400),
     ...(input.referenceNote?.trim() ? { referenceNote: input.referenceNote.trim().slice(0, 120) } : {}),
     createdAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'publicPassports', input.batchCode), {
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'batches', cleanCode, 'events', eventId), payload);
+  if (input.publishToPublicPassport !== false) {
+    batch.set(doc(db, 'publicPassports', cleanCode, 'events', eventId), payload);
+  }
+  batch.update(doc(db, 'publicPassports', cleanCode), {
     updatedAt: serverTimestamp(),
   });
   await batch.commit();
 }
 
 /**
+ * Admin-only listing of private batch references so reviewers can open/verify/revoke passports
+ * without enabling public collection listing on `publicPassports`.
+ */
+export async function fetchBatchesForAdmin(maxItems = 50): Promise<BatchRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'batches'), limit(maxItems)));
+    return snap.docs.map((d) => {
+      const x = d.data();
+      return {
+        code: String(x.code ?? d.id),
+        orderId: String(x.orderId ?? ''),
+        category: String(x.category ?? 'craft'),
+        district: String(x.district ?? ''),
+        verification: x.verification === 'Pending Review' ? 'Pending Review' : 'Not Yet Verified',
+        createdAt: toIso(x.createdAt),
+        ownerId: String(x.ownerId ?? ''),
+        supplierOwnerUid: typeof x.supplierOwnerUid === 'string' ? x.supplierOwnerUid : undefined,
+        businessId: typeof x.businessId === 'string' ? x.businessId : undefined,
+        productId: typeof x.productId === 'string' ? x.productId : undefined,
+        allocationIds: Array.isArray(x.allocationIds) ? (x.allocationIds as string[]) : undefined,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Public-safe passport lookup for /p/:publicCode.
- * Prefers `publicPassports/{code}` (zero PII / orderId). Falls back safely to a sanitized
- * view of legacy `batches/{code}` if the record predates the projection split.
+ * Reads ONLY `publicPassports/{code}` and its sanitized `publicPassports/{code}/events`.
+ * Never leaks private `batches/{code}` records, buyer IDs, order IDs, or internal prices.
  */
 export async function fetchPublicPassport(code: string): Promise<PublicPassportDTO | null> {
   const cleanCode = code.trim().toUpperCase();
@@ -286,10 +369,10 @@ export async function fetchPublicPassport(code: string): Promise<PublicPassportD
 
   let events: BatchEvent[] = [];
   try {
-    const eventsSnap = await getDocs(
-      query(collection(db, 'batches', cleanCode, 'events'), limit(30)),
+    const pubEventsSnap = await getDocs(
+      query(collection(db, 'publicPassports', cleanCode, 'events'), limit(30)),
     );
-    events = eventsSnap.docs
+    events = pubEventsSnap.docs
       .map((d) => {
         const x = d.data();
         return {
@@ -310,56 +393,37 @@ export async function fetchPublicPassport(code: string): Promise<PublicPassportD
 
   try {
     const passportSnap = await getDoc(doc(db, 'publicPassports', cleanCode));
-    if (passportSnap.exists()) {
-      const d = passportSnap.data();
-      return toPublicPassportDTO({
-        publicCode: String(d.publicCode ?? cleanCode),
-        batchNumber: String(d.batchNumber ?? cleanCode),
-        productName: String(d.productName ?? 'Heritage Craft Batch'),
-        productNameHi: typeof d.productNameHi === 'string' ? d.productNameHi : undefined,
-        category: (d.category as CraftCategory) || 'craft',
-        productTypes: Array.isArray(d.productTypes) ? (d.productTypes as ProductClassification[]) : ['regional'],
-        imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : undefined,
-        originDistrict: String(d.originDistrict ?? 'Moradabad'),
-        originState: String(d.originState ?? 'Uttar Pradesh'),
-        productionLocation: typeof d.productionLocation === 'string' ? d.productionLocation : undefined,
-        businessId: typeof d.businessId === 'string' ? d.businessId : undefined,
-        businessPublicName: String(d.businessPublicName ?? 'Registered Cluster Workshop'),
-        story: typeof d.story === 'string' ? d.story : undefined,
-        giName: typeof d.giName === 'string' ? d.giName : undefined,
-        giRegistrationRef: typeof d.giRegistrationRef === 'string' ? d.giRegistrationRef : undefined,
-        registeredProprietor: typeof d.registeredProprietor === 'string' ? d.registeredProprietor : undefined,
-        authorisedUserLabel: typeof d.authorisedUserLabel === 'string' ? d.authorisedUserLabel : undefined,
-        verificationLabels: Array.isArray(d.verificationLabels)
-          ? (d.verificationLabels as PassportVerificationLabel[])
-          : ['not_verified'],
-        verificationScopeNote:
-          typeof d.verificationScopeNote === 'string' ? d.verificationScopeNote : undefined,
-        isSampleData: Boolean(d.isSampleData),
-        updatedAt: toIso(d.updatedAt ?? d.createdAt),
-        events,
-      });
-    }
-  } catch {
-    // fallback below
-  }
-
-  // Legacy read fallback (explicitly strips orderId & ownerId!)
-  try {
-    const legacySnap = await getDoc(doc(db, 'batches', cleanCode));
-    if (!legacySnap.exists()) return null;
-    const d = legacySnap.data();
-    const district = String(d.district ?? 'Moradabad');
-    const category = (d.category as CraftCategory) || 'brass';
+    if (!passportSnap.exists()) return null;
+    const d = passportSnap.data();
     return toPublicPassportDTO({
-      publicCode: String(d.code ?? cleanCode),
-      productName: `${district} ${category} batch`,
-      category,
-      originDistrict: district,
-      businessPublicName: `${district} Sample Workshop`,
-      verificationLabels: ['not_verified'],
-      isSampleData: true,
-      updatedAt: toIso(d.createdAt),
+      publicCode: String(d.publicCode ?? cleanCode),
+      batchNumber: String(d.batchNumber ?? cleanCode),
+      productName: String(d.productName ?? 'Heritage Craft Batch'),
+      productNameHi: typeof d.productNameHi === 'string' ? d.productNameHi : undefined,
+      category: (d.category as CraftCategory) || 'craft',
+      productTypes: Array.isArray(d.productTypes) ? (d.productTypes as ProductClassification[]) : ['regional'],
+      imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : undefined,
+      originDistrict: String(d.originDistrict ?? 'Moradabad'),
+      originState: String(d.originState ?? 'Uttar Pradesh'),
+      productionLocation: typeof d.productionLocation === 'string' ? d.productionLocation : undefined,
+      businessId: typeof d.businessId === 'string' ? d.businessId : undefined,
+      businessPublicName: String(d.businessPublicName ?? 'Registered Cluster Workshop'),
+      story: typeof d.story === 'string' ? d.story : undefined,
+      giName: typeof d.giName === 'string' ? d.giName : undefined,
+      giRegistrationRef: typeof d.giRegistrationRef === 'string' ? d.giRegistrationRef : undefined,
+      registeredProprietor: typeof d.registeredProprietor === 'string' ? d.registeredProprietor : undefined,
+      authorisedUserLabel: typeof d.authorisedUserLabel === 'string' ? d.authorisedUserLabel : undefined,
+      status: d.status === 'revoked' ? 'revoked' : 'active',
+      verificationLabels: Array.isArray(d.verificationLabels)
+        ? (d.verificationLabels as PassportVerificationLabel[])
+        : ['not_verified'],
+      verificationScopeNote:
+        typeof d.verificationScopeNote === 'string' ? d.verificationScopeNote : undefined,
+      verificationDate: typeof d.verificationDate === 'string' ? d.verificationDate : undefined,
+      reviewedAt: typeof d.reviewedAt === 'string' ? d.reviewedAt : undefined,
+      evidenceRefs: Array.isArray(d.evidenceRefs) ? (d.evidenceRefs as string[]) : undefined,
+      isSampleData: Boolean(d.isSampleData),
+      updatedAt: toIso(d.updatedAt ?? d.createdAt),
       events,
     });
   } catch {

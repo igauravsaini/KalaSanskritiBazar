@@ -24,12 +24,12 @@
     },
     "BusinessPublic": {
       "title": "BusinessPublic",
-      "description": "Public-safe storefront profile for artisans, manufacturers, wholesalers, distributors, retailers, cooperatives, and exporters.",
+      "description": "Public-safe storefront profile for artisans, manufacturers, wholesalers, distributors, retailers, cooperatives, SHGs, FPOs, and exporters.",
       "type": "object",
       "properties": {
         "businessId": { "type": "string" },
         "ownerUid": { "type": "string" },
-        "businessType": { "type": "string" },
+        "businessType": { "type": "string", "enum": ["artisan", "manufacturer", "wholesaler", "distributor", "retailer", "cooperative", "shg", "fpo", "exporter"] },
         "displayName": { "type": "string" },
         "slug": { "type": "string" },
         "publicDescription": { "type": "string" },
@@ -45,7 +45,7 @@
     },
     "BusinessPrivate": {
       "title": "BusinessPrivate",
-      "description": "Owner/admin-only private legal and contact details isolated from public storefronts.",
+      "description": "Owner, authorized member (view_private/manage_documents), or admin-only private legal, contact, and uploaded document metadata isolated from public storefronts.",
       "type": "object",
       "properties": {
         "businessId": { "type": "string" },
@@ -56,14 +56,32 @@
         "phone": { "type": "string" },
         "email": { "type": "string" },
         "taxRef": { "type": "string" },
+        "documentRefs": { "type": "array", "items": { "type": "string" } },
+        "documents": { "type": "array", "items": { "$ref": "#/entities/BusinessDocumentMeta" } },
         "contactPreference": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessId", "ownerUid", "legalName", "registeredAddress", "representativeName", "phone", "email", "contactPreference", "updatedAt"]
     },
+    "BusinessDocumentMeta": {
+      "title": "BusinessDocumentMeta",
+      "description": "Private metadata referencing a verification document stored in Firebase Storage under /businesses/{businessId}/docs/{uploaderUid}/.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "docType": { "type": "string" },
+        "fileName": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "contentType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "uploadedByUid": { "type": "string" },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "docType", "fileName", "storagePath", "contentType", "sizeBytes", "uploadedByUid", "uploadedAt"]
+    },
     "Product": {
       "title": "Product",
-      "description": "Live seller listings (isSampleData: false) and backward-compatible sample GI/ODOP items with derived ATP.",
+      "description": "Live seller listings (isSampleData: false) and backward-compatible sample GI/ODOP items with derived ATP and atomic reservation coupling.",
       "type": "object",
       "properties": {
         "businessId": { "type": "string" },
@@ -80,12 +98,47 @@
         "committedQuantity": { "type": "integer" },
         "reservedQuantity": { "type": "integer" },
         "availableToPromise": { "type": "integer" },
+        "lastReservationId": { "type": "string" },
         "leadDays": { "type": "integer" },
         "available": { "type": "integer" },
         "listingStatus": { "type": "string" },
         "isSampleData": { "type": "boolean" },
         "capacityUpdatedAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "CapacityLedger": {
+      "title": "CapacityLedger",
+      "description": "Append-only immutable stock and capacity reservation/commitment/adjustment ledger.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["reserve", "confirm", "release", "expire", "owner_adjustment"] },
+        "deltaReserved": { "type": "integer" },
+        "deltaCommitted": { "type": "integer" },
+        "reservationId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "businessId", "eventType", "deltaReserved", "deltaCommitted", "actorUid", "createdAt"]
+    },
+    "VerificationReview": {
+      "title": "VerificationReview",
+      "description": "Admin-only immutable evidence review record for businesses, GI claims, products, or passports.",
+      "type": "object",
+      "properties": {
+        "entityType": { "type": "string", "enum": ["business", "gi_claim", "product", "passport"] },
+        "entityId": { "type": "string" },
+        "reviewerUid": { "type": "string" },
+        "decision": { "type": "string" },
+        "reason": { "type": "string" },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+        "verificationDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityType", "entityId", "reviewerUid", "decision", "createdAt"]
     },
     "PublicPassport": {
       "title": "PublicPassport",
@@ -100,16 +153,20 @@
         "originDistrict": { "type": "string" },
         "originState": { "type": "string" },
         "businessPublicName": { "type": "string" },
+        "imageUrl": { "type": "string" },
         "verificationLabels": { "type": "array", "items": { "type": "string" } },
         "verificationScopeNote": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "verificationDate": { "type": "string" },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
         "isSampleData": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["publicCode", "batchNumber", "productName", "category", "productTypes", "originDistrict", "originState", "businessPublicName", "verificationLabels", "verificationScopeNote", "isSampleData", "updatedAt"]
+      "required": ["publicCode", "batchNumber", "productName", "category", "productTypes", "originDistrict", "originState", "businessPublicName", "verificationLabels", "verificationScopeNote", "status", "isSampleData", "updatedAt"]
     },
     "BusinessPost": {
       "title": "BusinessPost",
-      "description": "Owner-managed workshop updates and batch stories shown publicly only when published.",
+      "description": "Owner/member-managed workshop updates and batch stories shown publicly only when published.",
       "type": "object",
       "properties": {
         "businessId": { "type": "string" },
@@ -126,6 +183,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessId", "ownerUid", "businessName", "district", "postType", "title", "body", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Recipient-only in-app workflow notification with verified actorUid.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "type": { "type": "string" },
+        "titleEn": { "type": "string" },
+        "titleHi": { "type": "string" },
+        "bodyEn": { "type": "string" },
+        "bodyHi": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "actorUid", "type", "titleEn", "titleHi", "bodyEn", "bodyHi", "entityType", "entityId", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -133,22 +209,25 @@
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private owner-only user profiles." },
     "/users/{userId}/savedItems/{itemId}": { "description": "Private user saved shortlist items." },
     "/businesses/{businessId}": { "schema": { "$ref": "#/entities/BusinessPublic" }, "description": "Public-safe approved business storefronts." },
-    "/businessPrivate/{businessId}": { "schema": { "$ref": "#/entities/BusinessPrivate" }, "description": "Restricted PII business details (owner/admin only)." },
-    "/businessMembers/{memberId}": { "description": "Business team membership records." },
-    "/businessPosts/{postId}": { "schema": { "$ref": "#/entities/BusinessPost" }, "description": "Owner-only workshop updates and batch stories (public read when published)." },
+    "/businessPrivate/{businessId}": { "schema": { "$ref": "#/entities/BusinessPrivate" }, "description": "Restricted PII & document metadata (owner/authorized member/admin only)." },
+    "/businessMembers/{memberId}": { "description": "Business RBAC team membership records with explicit permissions." },
+    "/businessPosts/{postId}": { "schema": { "$ref": "#/entities/BusinessPost" }, "description": "Owner/member-only workshop updates and batch stories (public read when published)." },
     "/producers/{producerId}": { "description": "Sample seeded workshops." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Live seller products and sample GI/ODOP catalog." },
     "/giClaims/{claimId}": { "description": "Seller-submitted GI evidence claims pending admin review." },
     "/requirements/{requirementId}": { "description": "Buyer bulk requirements." },
     "/rfqInvitations/{invitationId}": { "description": "Private RFQ invitations between buyer and invited business." },
     "/quotes/{quoteId}": { "description": "Private supplier quotations for buyer requirements." },
-    "/orders/{orderId}": { "description": "Bulk orders progressing proposed -> accepted -> confirmed/cancelled." },
-    "/allocations/{allocationId}": { "description": "Supplier-level split allocations for bulk orders." },
-    "/capacityReservations/{reservationId}": { "description": "Atomic capacity holds linked to allocations." },
-    "/batches/{batchId}": { "description": "Private batch records linked to orders." },
-    "/batches/{batchId}/events/{eventId}": { "description": "Append-only batch traceability timeline events." },
-    "/publicPassports/{publicCode}": { "schema": { "$ref": "#/entities/PublicPassport" }, "description": "Public single-code QR passport projection (no list, zero PII)." },
-    "/notifications/{notificationId}": { "description": "Recipient-only in-app notifications." },
+    "/orders/{orderId}": { "description": "Bulk orders progressing pending_supplier_acceptance -> accepted/partially_fulfilled -> confirmed/cancelled -> fulfilment." },
+    "/allocations/{allocationId}": { "description": "Supplier-level split allocations; only supplier/member accepts or declines." },
+    "/capacityReservations/{reservationId}": { "description": "Atomic capacity holds scoped to buyerUid, producerUid, business member, or admin." },
+    "/capacityLedger/{entryId}": { "schema": { "$ref": "#/entities/CapacityLedger" }, "description": "Append-only immutable capacity movement ledger." },
+    "/batches/{batchId}": { "description": "Private batch records linked to orders (zero public read)." },
+    "/batches/{batchId}/events/{eventId}": { "description": "Append-only private batch traceability events (actorUid verified)." },
+    "/publicPassports/{publicCode}": { "schema": { "$ref": "#/entities/PublicPassport" }, "description": "Public single-code QR passport projection (no list, zero PII, active/revoked status)." },
+    "/publicPassports/{publicCode}/events/{eventId}": { "description": "Sanitized public traceability timeline events (append-only)." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Recipient-only in-app notifications with strict actorUid & schema checks." },
+    "/verificationReviews/{reviewId}": { "schema": { "$ref": "#/entities/VerificationReview" }, "description": "Admin-only immutable evidence review log." },
     "/reports/{reportId}": { "description": "Public-submit, admin-review issue reports." },
     "/auditLogs/{logId}": { "description": "Immutable admin review audit trail." },
     "/meta/{docId}": { "description": "One-time seed sentinels." }

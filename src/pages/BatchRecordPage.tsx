@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Ban,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -23,6 +24,7 @@ import { formatShortDate } from '../lib/format';
 import { getDistrictLabel } from '../lib/i18n';
 import { submitReport } from '../lib/marketplaceService';
 import { Link } from '../lib/router';
+import { classifyPassportVerification } from '../lib/workflowValidation';
 import type { PassportVerificationLabel, PublicPassportDTO } from '../types/marketplace';
 
 interface BatchRecordPageProps {
@@ -105,6 +107,10 @@ export function BatchRecordPage({ code }: BatchRecordPageProps) {
     }
   };
 
+  const overallState = passport
+    ? classifyPassportVerification(passport.verificationLabels, passport.status || 'active')
+    : 'not_verified';
+
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-10 space-y-6">
       <nav aria-label="Breadcrumb" className="flex items-center flex-wrap gap-1.5 text-xs uppercase tracking-[0.08em] text-[#635A50]">
@@ -144,6 +150,34 @@ export function BatchRecordPage({ code }: BatchRecordPageProps) {
         </div>
       ) : (
         <div className="bg-[#FAF7F1] border border-[#DDD2C0] p-6 sm:p-10 space-y-8">
+          {overallState === 'revoked' && (
+            <div className="bg-[#FAF0EE] border-2 border-[#9E2F26] p-4 flex items-start gap-3">
+              <Ban className="w-5 h-5 text-[#9E2F26] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="text-sm">
+                <p className="font-semibold text-[#9E2F26]">
+                  {lang === 'hi' ? 'यह पासपोर्ट रद्द कर दिया गया है' : 'This Product Passport Has Been Revoked'}
+                </p>
+                <p className="text-xs text-[#635A50] mt-0.5">
+                  {passport.verificationScopeNote ||
+                    (lang === 'hi'
+                      ? 'समीक्षा के बाद यह रिकॉर्ड अमान्य चिह्नित किया गया है।'
+                      : 'A platform reviewer has revoked this passport. Do not rely on this QR for authenticity claims.')}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {overallState === 'partially_verified' && (
+            <div className="bg-[#FDF8EC] border border-[#9A7434] p-4 text-xs text-[#1F1B18]">
+              <strong className="text-[#9A7434]">
+                {lang === 'hi' ? 'आंशिक सत्यापन: ' : 'Partially verified: '}
+              </strong>
+              {lang === 'hi'
+                ? 'कुछ जांच पूर्ण हो चुकी हैं, जबकि अन्य सत्यापन चरण अभी लंबित हैं।'
+                : 'Some verification checks are complete while others remain pending review. Check each label individually below.'}
+            </div>
+          )}
+
           <div className="text-center space-y-2 border-b border-[#DDD2C0] pb-6">
             <p className="text-[11px] uppercase tracking-[0.14em] font-semibold text-[#9A7434]">
               {lang === 'hi'
@@ -162,6 +196,16 @@ export function BatchRecordPage({ code }: BatchRecordPageProps) {
               </p>
             )}
           </div>
+
+          {passport.imageUrl && (
+            <div className="max-w-sm mx-auto border border-[#DDD2C0] bg-[#ECE4D6] overflow-hidden">
+              <img
+                src={passport.imageUrl}
+                alt={passport.productName}
+                className="w-full h-56 object-cover"
+              />
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row items-center gap-8">
             {qrDataUrl && (
@@ -225,6 +269,12 @@ export function BatchRecordPage({ code }: BatchRecordPageProps) {
                   <dd className="font-medium text-[#1F1B18] tabular-nums">{passport.giRegistrationRef}</dd>
                 </div>
               )}
+              {passport.verificationDate && (
+                <div className="py-3 flex items-center justify-between gap-4">
+                  <dt className="text-[#635A50]">{lang === 'hi' ? 'समीक्षा तिथि' : 'Verification date'}</dt>
+                  <dd className="font-medium text-[#1F1B18] tabular-nums">{passport.verificationDate}</dd>
+                </div>
+              )}
               <div className="py-3 flex items-center justify-between gap-4">
                 <dt className="text-[#635A50]">{lang === 'hi' ? 'अंतिम अपडेट' : 'Last updated'}</dt>
                 <dd className="font-medium text-[#1F1B18] tabular-nums">
@@ -264,9 +314,16 @@ export function BatchRecordPage({ code }: BatchRecordPageProps) {
             <p className="text-xs text-[#635A50] leading-relaxed">
               {passport.verificationScopeNote}
             </p>
+            {passport.evidenceRefs && passport.evidenceRefs.length > 0 && (
+              <p className="text-xs text-[#635A50]">
+                {lang === 'hi'
+                  ? `समीक्षित सार्वजनिक संदर्भ: ${passport.evidenceRefs.join(', ')}`
+                  : `Reviewed public references: ${passport.evidenceRefs.join(', ')}`}
+              </p>
+            )}
           </section>
 
-          {/* Append-only Event Timeline */}
+          {/* Append-only Sanitized Public Event Timeline */}
           <section className="space-y-3 border-t border-[#DDD2C0] pt-6">
             <h2 className="font-display text-xl font-semibold text-[#1F1B18]">
               {lang === 'hi' ? 'बैच घटना समयरेखा' : 'Batch event timeline'}

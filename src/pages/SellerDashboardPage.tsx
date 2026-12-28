@@ -31,7 +31,11 @@ import {
   hasProducerCapability,
   updateBusinessPost,
 } from '../lib/businessPostService';
-import { isCapacityStale } from '../lib/capacityService';
+import {
+  deriveCapacityBreakdown,
+  getCapacityAgeDays,
+  isCapacityStale,
+} from '../lib/capacityService';
 import { formatInr, formatShortDate } from '../lib/format';
 import { getCategoryLabel, getDistrictLabel } from '../lib/i18n';
 import {
@@ -43,18 +47,22 @@ import {
 import {
   fetchSupplierQuotes,
   fetchSupplierRfqInbox,
+  reviseSupplierQuote,
   submitGiClaim,
   submitSupplierQuote,
   updateRfqStatus,
+  withdrawSupplierQuote,
 } from '../lib/marketplaceService';
 import {
   fetchSupplierAllocations,
   respondToAllocationAtomic,
+  updateAllocationStatusAtomic,
   type SavedAllocationSummary,
 } from '../lib/orderService';
 import { Link, useRouter } from '../lib/router';
 import type { CraftCategory, Product } from '../types/catalog';
 import type {
+  AllocationStatus,
   BusinessPost,
   BusinessPostStatus,
   BusinessPostType,
@@ -140,6 +148,15 @@ export function SellerDashboardPage() {
 
   // Tracking ref inputs per allocation
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
+
+  // Quote revision state
+  const [revisingQuote, setRevisingQuote] = useState<SupplierQuote | null>(null);
+  const [revQty, setRevQty] = useState('');
+  const [revPrice, setRevPrice] = useState('');
+  const [revLeadDays, setRevLeadDays] = useState('14');
+  const [revMoq, setRevMoq] = useState('1');
+  const [revValidUntil, setRevValidUntil] = useState(defaultValidUntil());
+  const [revNotes, setRevNotes] = useState('');
 
   // GI Claim form
   const [giProductId, setGiProductId] = useState('');
@@ -438,7 +455,7 @@ export function SellerDashboardPage() {
         decision === 'accepted'
           ? lang === 'hi'
             ? 'ऑर्डर आवंटन स्वीकार किया गया।'
-            : 'Allocation accepted.'
+            : 'Allocation accepted and capacity moved to committed.'
           : lang === 'hi'
             ? 'आवंटन अस्वीकार किया गया और क्षमता मुक्त हो गई।'
             : 'Allocation declined and reserved capacity released.',
@@ -446,6 +463,86 @@ export function SellerDashboardPage() {
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not update allocation.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAllocationMilestone = async (
+    alloc: SavedAllocationSummary,
+    nextStatus: AllocationStatus,
+  ) => {
+    setBusyId(alloc.id);
+    setErrorMsg(null);
+    try {
+      await updateAllocationStatusAtomic({
+        allocation: alloc,
+        nextStatus,
+        actorRole: 'supplier',
+        trackingRef: trackingInputs[alloc.id],
+      });
+      setNotice(
+        lang === 'hi'
+          ? `आवंटन स्थिति अपडेट हुई: ${nextStatus.replace(/_/g, ' ')}`
+          : `Allocation updated to ${nextStatus.replace(/_/g, ' ')}.`,
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not update allocation milestone.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenReviseQuote = (q: SupplierQuote) => {
+    setRevisingQuote(q);
+    setRevQty(String(q.quantityOffered));
+    setRevPrice(String(q.unitPriceInr));
+    setRevLeadDays(String(q.leadDays));
+    setRevMoq(String(q.moq));
+    setRevValidUntil(q.validUntil || defaultValidUntil());
+    setRevNotes(q.notes || '');
+  };
+
+  const handleSaveQuoteRevision = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!firebaseUser || !revisingQuote) return;
+    setBusyId(revisingQuote.id);
+    setErrorMsg(null);
+    try {
+      await reviseSupplierQuote({
+        quote: revisingQuote,
+        actorUid: firebaseUser.uid,
+        quantityOffered: Number(revQty) || revisingQuote.quantityOffered,
+        unitPriceInr: Number(revPrice) || revisingQuote.unitPriceInr,
+        leadDays: Number(revLeadDays) || revisingQuote.leadDays,
+        moq: Number(revMoq) || revisingQuote.moq,
+        validUntil: revValidUntil,
+        notes: revNotes,
+      });
+      setRevisingQuote(null);
+      setNotice(lang === 'hi' ? 'संशोधित कोटेशन भेजा गया।' : 'Quote revision sent to buyer.');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not revise quote.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleWithdrawQuote = async (q: SupplierQuote) => {
+    if (!firebaseUser) return;
+    setBusyId(q.id);
+    setErrorMsg(null);
+    try {
+      await withdrawSupplierQuote({
+        quote: q,
+        actorUid: firebaseUser.uid,
+      });
+      setNotice(lang === 'hi' ? 'कोटेशन वापस लिया गया।' : 'Quote withdrawn.');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not withdraw quote.');
     } finally {
       setBusyId(null);
     }
@@ -1441,20 +1538,37 @@ export function SellerDashboardPage() {
               {myProducts.map((p) => {
                 const edit = capEdits[p.id] ?? { ready: '0', monthly: '0', leadDays: '14' };
                 const stale = isCapacityStale(p.capacityUpdatedAt);
+                const ageDays = getCapacityAgeDays(p.capacityUpdatedAt);
+                const breakdown = deriveCapacityBreakdown({
+                  readyStock: p.readyStock ?? p.available ?? 0,
+                  monthlyProductionCapacity: p.monthlyProductionCapacity ?? 0,
+                  committedQuantity: p.committedQuantity ?? 0,
+                  reservedQuantity: p.reservedQuantity ?? 0,
+                });
                 return (
                   <div key={p.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="font-semibold text-[#1F1B18]">{p.name}</h3>
                         <p className="text-xs text-[#635A50] tabular-nums">
-                          Reserved: {p.reservedQuantity ?? 0} · Committed: {p.committedQuantity ?? 0} · Current ATP: {p.availableToPromise ?? p.available}
+                          {lang === 'hi' ? 'तैयार उपलब्ध:' : 'Avail. Ready:'} {breakdown.availableReadyStock} ·{' '}
+                          {lang === 'hi' ? 'उत्पादन उपलब्ध:' : 'Avail. Prod:'} {breakdown.availableProductionCapacity} ·{' '}
+                          {lang === 'hi' ? 'आरक्षित:' : 'Reserved:'} {breakdown.reservedQuantity} ·{' '}
+                          {lang === 'hi' ? 'प्रतिबद्ध:' : 'Committed:'} {breakdown.committedQuantity} ·{' '}
+                          <strong className="text-[#1E2852]">ATP: {breakdown.availableToPromise}</strong>
                         </p>
                       </div>
-                      {stale && (
-                        <span className="text-xs font-semibold text-[#9E2F26]">
-                          {lang === 'hi' ? 'अपडेट आवश्यक (>14 दिन)' : 'Stale (>14d)'}
-                        </span>
-                      )}
+                      <span className={`text-xs font-semibold ${stale ? 'text-[#9E2F26]' : 'text-[#635A50]'}`}>
+                        {stale
+                          ? lang === 'hi'
+                            ? `अपडेट आवश्यक (${ageDays ?? '>14'} दिन पुराना)`
+                            : `Stale (${ageDays ?? '>14'}d old)`
+                          : ageDays !== null
+                            ? lang === 'hi'
+                              ? `${ageDays} दिन पहले अपडेट`
+                              : `Updated ${ageDays}d ago`
+                            : ''}
+                      </span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                       <div>
@@ -1638,24 +1752,89 @@ export function SellerDashboardPage() {
       {/* My Quotes Tab */}
       {tab === 'quotes' && (
         <div className="space-y-3">
+          {revisingQuote && (
+            <form onSubmit={handleSaveQuoteRevision} className="bg-[#FAF7F1] border-2 border-[#1E2852] p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-xl font-semibold text-[#1F1B18]">
+                  {lang === 'hi' ? `कोटेशन संशोधन (Rev ${revisingQuote.revision + 1})` : `Revise Quote (Rev ${revisingQuote.revision + 1})`}
+                </h3>
+                <button type="button" onClick={() => setRevisingQuote(null)} className="text-xs text-[#635A50] underline cursor-pointer">
+                  {lang === 'hi' ? 'बंद करें' : 'Close'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Qty Offered</label>
+                  <input type="number" min="1" required value={revQty} onChange={(e) => setRevQty(e.target.value)} className="w-full min-h-[42px] px-3 border border-[#DDD2C0] text-sm tabular-nums" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Unit Price (₹)</label>
+                  <input type="number" min="1" required value={revPrice} onChange={(e) => setRevPrice(e.target.value)} className="w-full min-h-[42px] px-3 border border-[#DDD2C0] text-sm tabular-nums" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Lead Days</label>
+                  <input type="number" min="1" required value={revLeadDays} onChange={(e) => setRevLeadDays(e.target.value)} className="w-full min-h-[42px] px-3 border border-[#DDD2C0] text-sm tabular-nums" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">MOQ</label>
+                  <input type="number" min="1" required value={revMoq} onChange={(e) => setRevMoq(e.target.value)} className="w-full min-h-[42px] px-3 border border-[#DDD2C0] text-sm tabular-nums" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Valid Until</label>
+                  <input type="date" required value={revValidUntil} onChange={(e) => setRevValidUntil(e.target.value)} className="w-full min-h-[42px] px-3 border border-[#DDD2C0] text-sm tabular-nums" />
+                </div>
+              </div>
+              <textarea rows={2} value={revNotes} onChange={(e) => setRevNotes(e.target.value)} placeholder="Revision note..." className="w-full p-2.5 border border-[#DDD2C0] text-sm" />
+              <button type="submit" disabled={busyId === revisingQuote.id} className="min-h-[44px] px-5 bg-[#1E2852] text-[#FAF7F1] text-xs font-semibold rounded-sm cursor-pointer disabled:opacity-50">
+                {lang === 'hi' ? 'संशोधन भेजें' : 'Submit Revision'}
+              </button>
+            </form>
+          )}
+
           {quotes.length === 0 ? (
             <p className="text-sm text-[#635A50] bg-[#FAF7F1] border border-[#DDD2C0] p-6">
               {lang === 'hi' ? 'आपने अभी कोई कोटेशन नहीं भेजा है।' : 'No quotes submitted yet.'}
             </p>
           ) : (
-            quotes.map((q) => (
-              <div key={q.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
-                <div>
-                  <p className="font-semibold text-[#1F1B18] tabular-nums">
-                    {q.quantityOffered} pcs @ {formatInr(q.unitPriceInr)} = {formatInr(q.subtotalInr)}
-                  </p>
-                  <p className="text-xs text-[#635A50]">
-                    Lead: {q.leadDays}d · Valid until {q.validUntil} · Updated {formatShortDate(q.updatedAt, lang)}
-                  </p>
+            quotes.map((q) => {
+              const editable =
+                q.status === 'submitted' || q.status === 'revised' || q.status === 'clarification_requested';
+              return (
+                <div key={q.id} className="bg-[#FAF7F1] border border-[#DDD2C0] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-[#1F1B18] tabular-nums">
+                      {q.quantityOffered} pcs @ {formatInr(q.unitPriceInr)} = {formatInr(q.subtotalInr)}{' '}
+                      <span className="text-xs font-normal text-[#635A50]">(Rev {q.revision})</span>
+                    </p>
+                    <p className="text-xs text-[#635A50]">
+                      Lead: {q.leadDays}d · Valid until {q.validUntil} · Updated {formatShortDate(q.updatedAt, lang)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold uppercase text-[#1E2852] mr-1">{q.status.replace(/_/g, ' ')}</span>
+                    {editable && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReviseQuote(q)}
+                          className="min-h-[38px] px-3 border border-[#1E2852] text-[#1E2852] text-xs font-semibold rounded-sm cursor-pointer"
+                        >
+                          {lang === 'hi' ? 'संशोधित करें' : 'Revise'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === q.id}
+                          onClick={() => void handleWithdrawQuote(q)}
+                          className="min-h-[38px] px-3 border border-[#9E2F26] text-[#9E2F26] text-xs font-semibold rounded-sm cursor-pointer disabled:opacity-50"
+                        >
+                          {lang === 'hi' ? 'वापस लें' : 'Withdraw'}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <span className="text-xs font-semibold uppercase text-[#1E2852]">{q.status.replace(/_/g, ' ')}</span>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1676,8 +1855,11 @@ export function SellerDashboardPage() {
                     <p className="font-semibold text-[#1F1B18] tabular-nums">
                       {alloc.quantity} pcs @ {formatInr(alloc.unitPriceInr)}
                     </p>
+                    {alloc.trackingRef && (
+                      <p className="text-xs text-[#635A50] font-mono">Tracking: {alloc.trackingRef}</p>
+                    )}
                   </div>
-                  <span className="text-xs font-semibold uppercase text-[#1E2852]">{alloc.status}</span>
+                  <span className="text-xs font-semibold uppercase text-[#1E2852]">{alloc.status.replace(/_/g, ' ')}</span>
                 </div>
                 {alloc.status === 'pending' && (
                   <div className="flex flex-col sm:flex-row gap-2">
@@ -1706,6 +1888,63 @@ export function SellerDashboardPage() {
                     >
                       {lang === 'hi' ? 'अस्वीकार करें' : 'Decline & Release'}
                     </button>
+                  </div>
+                )}
+                {(alloc.status === 'accepted' ||
+                  alloc.status === 'in_production' ||
+                  alloc.status === 'ready_for_dispatch' ||
+                  alloc.status === 'dispatched' ||
+                  alloc.status === 'delayed') && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={trackingInputs[alloc.id] ?? ''}
+                      onChange={(e) =>
+                        setTrackingInputs((prev) => ({ ...prev, [alloc.id]: e.target.value }))
+                      }
+                      placeholder={lang === 'hi' ? 'शिपिंग / ट्रैकिंग संदर्भ' : 'Dispatch / courier tracking ref'}
+                      className="flex-1 min-h-[42px] px-3 border border-[#DDD2C0] text-sm"
+                    />
+                    {(alloc.status === 'accepted' || alloc.status === 'delayed') && (
+                      <button
+                        type="button"
+                        disabled={busyId === alloc.id}
+                        onClick={() => void handleAllocationMilestone(alloc, 'in_production')}
+                        className="min-h-[42px] px-3 bg-[#1E2852] text-[#FAF7F1] text-xs font-semibold rounded-sm cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'उत्पादन शुरू' : 'Start Production'}
+                      </button>
+                    )}
+                    {(alloc.status === 'accepted' || alloc.status === 'in_production' || alloc.status === 'delayed') && (
+                      <button
+                        type="button"
+                        disabled={busyId === alloc.id}
+                        onClick={() => void handleAllocationMilestone(alloc, 'ready_for_dispatch')}
+                        className="min-h-[42px] px-3 border border-[#1E2852] text-[#1E2852] text-xs font-semibold rounded-sm cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'भेजने हेतु तैयार' : 'Mark Ready'}
+                      </button>
+                    )}
+                    {alloc.status === 'ready_for_dispatch' && (
+                      <button
+                        type="button"
+                        disabled={busyId === alloc.id}
+                        onClick={() => void handleAllocationMilestone(alloc, 'dispatched')}
+                        className="min-h-[42px] px-3 bg-[#2D6A4F] text-white text-xs font-semibold rounded-sm cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'डिस्पैच किया' : 'Mark Dispatched'}
+                      </button>
+                    )}
+                    {alloc.status === 'dispatched' && (
+                      <button
+                        type="button"
+                        disabled={busyId === alloc.id}
+                        onClick={() => void handleAllocationMilestone(alloc, 'delivered')}
+                        className="min-h-[42px] px-3 bg-[#2D6A4F] text-white text-xs font-semibold rounded-sm cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'वितरित चिह्नित करें' : 'Mark Delivered'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
