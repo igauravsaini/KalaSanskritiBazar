@@ -300,8 +300,8 @@ export function OrdersPage() {
             </p>
             <p className="text-[15px] text-[#635A50]">
               {lang === 'hi'
-                ? 'ऑर्डर पेज खोलें या सहायक AI से अपनी ज़रूरत बताएँ।'
-                : 'Use the Order Builder or ask Sahayak AI to prepare your first multi-workshop split.'}
+                ? 'ऑर्डर पेज खोलें या सहायक से अपनी ज़रूरत बताएँ।'
+                : 'Use the Order Builder or ask Sahayak to prepare your first multi-workshop split.'}
             </p>
             <Link
               to="/order"

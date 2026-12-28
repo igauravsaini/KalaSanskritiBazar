@@ -145,13 +145,17 @@ export function TrendingPage() {
           </Link>
         </div>
 
-        <div className="flex flex-wrap gap-x-5 gap-y-2" role="group" aria-label={t.filterCategory}>
+        <div
+          className="flex items-center gap-5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          role="group"
+          aria-label={t.filterCategory}
+        >
           {TRENDING_FILTERS.map((cat) => (
             <button
               key={cat}
               type="button"
               onClick={() => setFilterCat(cat)}
-              className={`py-1.5 text-sm border-b-2 cursor-pointer transition-colors whitespace-nowrap ${
+              className={`min-h-[44px] py-1.5 text-sm border-b-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
                 filterCat === cat
                   ? 'border-[#1E2852] text-[#1E2852] font-semibold'
                   : 'border-transparent text-[#635A50] hover:text-[#1F1B18]'
@@ -167,7 +171,7 @@ export function TrendingPage() {
             <p className="text-base text-[#635A50]">{t.noProductsMatch}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-8 sm:gap-x-7 sm:gap-y-10">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-7 sm:gap-y-10">
             {trendingItems.map((product, idx) => (
               <div key={product.id} className="flex flex-col">
                 <ProductCard product={product} priority={idx < 4} />

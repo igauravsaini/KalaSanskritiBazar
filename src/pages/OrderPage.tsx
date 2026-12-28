@@ -200,8 +200,8 @@ export function OrderPage() {
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[#635A50]">
               {lang === 'hi'
-                ? 'विवरण भरें या सहायक AI से सीधे ऑर्डर तैयार करवाएँ।'
-                : 'Fill your requirement below, or let Sahayak AI search and prepare the split automatically.'}
+                ? 'विवरण भरें या सहायक से सीधे ऑर्डर तैयार करवाएँ।'
+                : 'Fill your requirement below, or let Sahayak search and prepare the split automatically.'}
             </p>
           </div>
           <button

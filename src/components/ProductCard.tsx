@@ -1,4 +1,5 @@
 import { Bookmark, Scale } from 'lucide-react';
+import { useBuyMode } from '../context/BuyModeContext';
 import { useCompare } from '../context/CompareContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useSaved } from '../context/SavedContext';
@@ -16,6 +17,7 @@ interface ProductCardProps {
 
 export function ProductCard({ product, priority = false }: ProductCardProps) {
   const { lang, t } = useLanguage();
+  const { mode } = useBuyMode();
   const { isSelected, toggleItem } = useCompare();
   const { isSaved, toggleSaved } = useSaved();
 
@@ -24,12 +26,14 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
   const compared = isSelected(product.id);
   const saved = isSaved(product.id);
   const splitReady = product.available >= 10;
+  const detailHref = `/products/${encodeURIComponent(product.id)}`;
+  const quickOrderHref = `/order?category=${encodeURIComponent(product.category)}&product=${encodeURIComponent(product.id)}&mode=${mode}`;
 
   return (
     <article className="group flex flex-col h-full bg-transparent pb-4 border-b border-[#DDD2C0] hover:border-[#9E4B32] transition-colors">
       <Link
-        to={`/products/${encodeURIComponent(product.id)}`}
-        className="block relative overflow-hidden border border-[#DDD2C0]/70 bg-[#ECE4D6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E2852]"
+        to={detailHref}
+        className="block relative overflow-hidden border border-[#DDD2C0]/80 bg-[#ECE4D6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E2852]"
       >
         <CraftMedia
           src={product.imageUrl}
@@ -41,27 +45,16 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
         />
       </Link>
 
-      <div className="flex flex-col flex-1 pt-3.5">
+      <div className="flex flex-col flex-1 pt-3">
         <div className="flex items-start justify-between gap-2">
-          <p className="text-[11px] uppercase tracking-[0.1em] text-[#635A50] leading-snug min-w-0">
+          <p className="text-[11px] uppercase tracking-[0.09em] text-[#635A50] leading-snug min-w-0 pt-1">
             <span>{districtLabel}</span>
-            {product.isGiLogo ? (
-              <>
-                <span aria-hidden="true" className="mx-1.5 text-[#9A7434]">
-                  ·
-                </span>
-                <span className="font-semibold text-[#9A7434]">{t.giLogoLabel}</span>
-              </>
-            ) : (
-              <>
-                <span aria-hidden="true" className="mx-1.5 text-[#9A7434]">
-                  ·
-                </span>
-                <span className="text-[#635A50]">
-                  {lang === 'hi' ? 'GI शिल्प' : 'GI tag'}
-                </span>
-              </>
-            )}
+            <span aria-hidden="true" className="mx-1.5 text-[#9A7434]">
+              ·
+            </span>
+            <span className={product.isGiLogo ? 'font-semibold text-[#9A7434]' : 'text-[#635A50]'}>
+              {product.isGiLogo ? t.giLogoLabel : lang === 'hi' ? 'GI / ODOP' : 'GI / ODOP'}
+            </span>
           </p>
 
           <button
@@ -77,7 +70,7 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
                   : 'Save craft'
             }
             aria-pressed={saved}
-            className={`min-h-[28px] min-w-[28px] -mt-0.5 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+            className={`min-h-[40px] min-w-[40px] -mr-2 -mt-1 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
               saved ? 'text-[#9E4B32]' : 'text-[#635A50] hover:text-[#1E2852]'
             }`}
           >
@@ -91,8 +84,8 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
         </div>
 
         <Link
-          to={`/products/${encodeURIComponent(product.id)}`}
-          className="mt-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E2852]"
+          to={detailHref}
+          className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E2852]"
         >
           <h3 className="font-display text-[19px] sm:text-[21px] font-semibold text-[#1F1B18] group-hover:text-[#1E2852] leading-snug line-clamp-2 transition-colors">
             {displayName}
@@ -112,12 +105,12 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#ECE4D6]">
-            <span className="text-xs text-[#635A50] tabular-nums">
+          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-[#ECE4D6]">
+            <span className="text-xs text-[#635A50] tabular-nums min-w-0 truncate">
               {formatNumber(product.available)} {lang === 'hi' ? 'नग' : 'pcs'}
-              {splitReady && (
+              {splitReady && mode === 'bulk' && (
                 <>
-                  <span aria-hidden="true" className="mx-1.5 text-[#9A7434]">
+                  <span aria-hidden="true" className="mx-1 text-[#9A7434]">
                     ·
                   </span>
                   <span className="text-[#1E2852] font-medium">
@@ -125,29 +118,62 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
                   </span>
                 </>
               )}
+              {splitReady && mode === 'retail' && (
+                <>
+                  <span aria-hidden="true" className="mx-1 text-[#9A7434]">
+                    ·
+                  </span>
+                  <span className="text-[#1E2852] font-medium">
+                    {lang === 'hi' ? 'थोक उपलब्ध' : 'Split-ready'}
+                  </span>
+                </>
+              )}
             </span>
 
-            <button
-              type="button"
-              onClick={() => toggleItem(product.id)}
-              aria-pressed={compared}
-              className={`min-h-[32px] px-2 text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                compared
-                  ? 'text-[#FAF7F1] bg-[#1E2852] rounded-sm'
-                  : 'text-[#635A50] hover:text-[#1E2852]'
-              }`}
-            >
-              <Scale className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                {compared
+            <div className="flex items-center gap-1 shrink-0">
+              <Link
+                to={quickOrderHref}
+                className="min-h-[36px] px-2 text-xs font-medium text-[#1E2852] hover:text-[#9E4B32] inline-flex items-center transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852]"
+              >
+                {mode === 'bulk'
                   ? lang === 'hi'
-                    ? 'जुड़ा'
-                    : 'Added'
+                    ? 'थोक'
+                    : 'Bulk'
                   : lang === 'hi'
-                    ? 'तुलना'
-                    : 'Compare'}
-              </span>
-            </button>
+                    ? 'लें'
+                    : 'Order'}
+              </Link>
+              <button
+                type="button"
+                onClick={() => toggleItem(product.id)}
+                aria-pressed={compared}
+                aria-label={
+                  compared
+                    ? lang === 'hi'
+                      ? 'तुलना से हटाएँ'
+                      : 'Remove from compare'
+                    : lang === 'hi'
+                      ? 'तुलना में जोड़ें'
+                      : 'Add to compare'
+                }
+                className={`min-h-[36px] px-2 text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1E2852] ${
+                  compared
+                    ? 'text-[#FAF7F1] bg-[#1E2852] rounded-sm'
+                    : 'text-[#635A50] hover:text-[#1E2852]'
+                }`}
+              >
+                <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {compared
+                    ? lang === 'hi'
+                      ? 'जुड़ा'
+                      : 'Added'
+                    : lang === 'hi'
+                      ? 'तुलना'
+                      : 'Compare'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

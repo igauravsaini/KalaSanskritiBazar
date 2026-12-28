@@ -1,6 +1,7 @@
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider } from './context/AuthContext';
+import { BuyModeProvider } from './context/BuyModeContext';
 import { CatalogProvider } from './context/CatalogContext';
 import { CompareProvider } from './context/CompareContext';
 import { LanguageProvider } from './context/LanguageContext';
@@ -107,13 +108,15 @@ export default function App() {
       <LanguageProvider>
         <AuthProvider>
           <CatalogProvider>
-            <SavedProvider>
-              <CompareProvider>
-                <RouterProvider>
-                  <AppRoutes />
-                </RouterProvider>
-              </CompareProvider>
-            </SavedProvider>
+            <BuyModeProvider>
+              <SavedProvider>
+                <CompareProvider>
+                  <RouterProvider>
+                    <AppRoutes />
+                  </RouterProvider>
+                </CompareProvider>
+              </SavedProvider>
+            </BuyModeProvider>
           </CatalogProvider>
         </AuthProvider>
       </LanguageProvider>
